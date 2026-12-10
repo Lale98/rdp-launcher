@@ -1,0 +1,696 @@
+// The main screen: top bar, folder tree on the left, connection table on the right.
+use eframe::egui::collapsing_header::CollapsingState;
+use eframe::egui::{self, pos2, Align, Align2, Button, FontFamily, FontId, Frame, Id, Key, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
+use egui_extras::{Column, TableBuilder};
+
+use super::theme::*;
+use super::{filter, App};
+use crate::connection::{Connection, Source};
+use crate::local::{in_folder, normalize_folder};
+use crate::worker::Cmd;
+
+const RECENT_LIMIT: usize = 10;
+const ROW_HEIGHT: f32 = 40.0;
+
+#[derive(Clone, PartialEq)]
+pub enum View {
+    Recent,
+    All,
+    Folder(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum SortCol {
+    Name,
+    Address,
+    User,
+    Folder,
+    Source,
+}
+
+pub enum FolderOp {
+    /// Parent path, empty for the root.
+    New(String),
+    Rename(String),
+}
+
+pub struct FolderDialog {
+    pub op: FolderOp,
+    pub text: String,
+    error: Option<String>,
+    focus: bool,
+}
+
+enum TreeAction {
+    Select(View),
+    New(String),
+    Rename(String),
+    Delete(String),
+    Drop(String, String),
+}
+
+/// Row actions carry the connection key, so a re-sort or refresh never targets another row.
+enum RowAction {
+    Connect(String),
+    Edit(String),
+    Delete(String),
+    Move(String, String),
+}
+
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn leaf_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn sort_key(c: &Connection, col: SortCol) -> String {
+    match col {
+        SortCol::Name => c.name.to_lowercase(),
+        SortCol::Address => c.address.to_lowercase(),
+        SortCol::User => c.username.to_lowercase(),
+        SortCol::Folder => c.folder.to_lowercase(),
+        SortCol::Source => if c.source == Source::Local { "local" } else { "passbolt" }.into(),
+    }
+}
+
+/// The rows to show. A search ignores the selected view; Recent is the 10 most recently launched.
+pub fn visible<'a>(conns: &'a [Connection], view: &View, query: &str, sort: Option<(SortCol, bool)>) -> Vec<&'a Connection> {
+    let mut rows: Vec<&Connection> = if !query.trim().is_empty() {
+        filter(conns, query)
+    } else {
+        match view {
+            View::All => conns.iter().collect(),
+            View::Recent => {
+                let mut recent: Vec<_> = conns.iter().filter(|c| c.last_used.is_some()).collect();
+                recent.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+                recent.truncate(RECENT_LIMIT);
+                recent
+            }
+            View::Folder(path) => conns.iter().filter(|c| in_folder(&c.folder, path)).collect(),
+        }
+    };
+    if let Some((col, asc)) = sort {
+        rows.sort_by(|a, b| {
+            let order = sort_key(a, col).cmp(&sort_key(b, col));
+            if asc { order } else { order.reverse() }
+        });
+    }
+    rows
+}
+
+/// Highlights a drop target under the pointer and returns the dropped connection key, if any.
+fn drop_target(ui: &Ui, resp: &Response) -> Option<String> {
+    if resp.dnd_hover_payload::<String>().is_some() {
+        ui.painter().rect_stroke(resp.rect, 6, Stroke::new(1.0, ui.visuals().selection.stroke.color), StrokeKind::Inside);
+    }
+    resp.dnd_release_payload::<String>().map(|key| (*key).clone())
+}
+
+struct Nav<'a> {
+    icon: char,
+    label: &'a str,
+    count: Option<usize>,
+    selected: bool,
+    depth: usize,
+    /// `None`: no chevron column. `Some(None)`: a blank 16 px slot. `Some(Some(open))`: a chevron.
+    chevron: Option<Option<bool>>,
+}
+
+/// A 32 px sidebar row. Returns the row response and whether its chevron was clicked.
+fn nav_row(ui: &mut Ui, n: Nav) -> (Response, bool) {
+    let t = tok(ui);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+    let mut x = rect.left() + 8.0 + 16.0 * n.depth as f32;
+    let mut toggled = false;
+    let mut chevron_hot = false;
+    if let Some(Some(_)) = n.chevron {
+        let c = ui.interact(Rect::from_min_size(pos2(x, rect.top()), Vec2::new(16.0, 32.0)), resp.id.with("chevron"), Sense::click());
+        toggled = c.clicked();
+        chevron_hot = c.hovered();
+    }
+    let hot = resp.hovered() || resp.dnd_hover_payload::<String>().is_some();
+    let p = ui.painter();
+    if n.selected {
+        p.rect_filled(rect, 6, t.active);
+    } else if hot {
+        p.rect_filled(rect, 6, t.raised);
+    }
+    let icon_color = if n.selected { t.secondary } else { t.muted };
+    let label_color = if n.selected || hot { t.primary } else { t.secondary };
+    if let Some(state) = n.chevron {
+        if let Some(open) = state {
+            let color = if chevron_hot { t.secondary } else { t.muted };
+            p.text(pos2(x + 8.0, rect.center().y), Align2::CENTER_CENTER, if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }.to_string(), FontId::new(16.0, icons()), color);
+        }
+        x += 16.0;
+    }
+    p.text(pos2(x + 8.0, rect.center().y), Align2::CENTER_CENTER, n.icon.to_string(), FontId::new(16.0, icons()), icon_color);
+    x += 24.0;
+    let mut right = rect.right() - 8.0;
+    if let Some(count) = n.count {
+        // Muted on the light active pill is 4.3:1, so the count steps up to secondary there.
+        let color = if n.selected { t.secondary } else { t.muted };
+        right = p.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, count.to_string(), FontId::new(12.0, FontFamily::Proportional), color).left() - 8.0;
+    }
+    let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(right.max(x), rect.bottom()));
+    p.with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, n.label, FontId::new(13.0, FontFamily::Proportional), label_color);
+    (resp, toggled)
+}
+
+fn sort_header(ui: &mut Ui, label: &str, col: SortCol, sort: &mut Option<(SortCol, bool)>) {
+    let t = tok(ui);
+    let text = RichText::new(label).size(12.0).color(t.muted);
+    let button = match *sort {
+        Some((c, true)) if c == col => Button::new((text, icon(ARROW_UP, 12.0, t.muted))),
+        Some((c, false)) if c == col => Button::new((text, icon(ARROW_DOWN, 12.0, t.muted))),
+        _ => Button::new(text),
+    };
+    if ui.add(button.frame(false)).clicked() {
+        *sort = match *sort {
+            Some((c, asc)) if c == col => Some((col, !asc)),
+            _ => Some((col, true)),
+        };
+    }
+}
+
+/// A raised row above the table (Passbolt prompt, delete confirmation).
+fn bar(ui: &mut Ui, small: bool, add_contents: impl FnOnce(&mut Ui)) {
+    let t = tok(ui);
+    egui::Frame::new().fill(t.raised).corner_radius(6).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if small {
+            ui.spacing_mut().interact_size.y = 28.0;
+        }
+        ui.horizontal(add_contents);
+    });
+    ui.add_space(8.0);
+}
+
+struct Tree<'a> {
+    folders: &'a [String],
+    conns: &'a [Connection],
+    view: &'a View,
+    actions: &'a mut Vec<TreeAction>,
+}
+
+fn folder_row(ui: &mut Ui, t: &mut Tree, path: &str, depth: usize, chevron: Option<bool>) -> bool {
+    let count = t.conns.iter().filter(|c| in_folder(&c.folder, path)).count();
+    let selected = *t.view == View::Folder(path.into());
+    let (resp, toggled) = nav_row(ui, Nav { icon: FOLDER, label: leaf_of(path), count: Some(count), selected, depth, chevron: Some(chevron) });
+    if let Some(key) = drop_target(ui, &resp) {
+        t.actions.push(TreeAction::Drop(key, path.into()));
+    }
+    if resp.clicked() && !toggled {
+        t.actions.push(TreeAction::Select(View::Folder(path.into())));
+    }
+    resp.context_menu(|ui| {
+        if ui.button("New subfolder").clicked() {
+            t.actions.push(TreeAction::New(path.into()));
+            ui.close();
+        }
+        if ui.button("Rename").clicked() {
+            t.actions.push(TreeAction::Rename(path.into()));
+            ui.close();
+        }
+        if ui.button("Delete").clicked() {
+            t.actions.push(TreeAction::Delete(path.into()));
+            ui.close();
+        }
+    });
+    toggled
+}
+
+fn tree_level(ui: &mut Ui, t: &mut Tree, parent: &str, depth: usize) {
+    let folders = t.folders;
+    for path in folders.iter().filter(|p| parent_of(p) == parent) {
+        if folders.iter().any(|f| parent_of(f) == path.as_str()) {
+            let id = ui.make_persistent_id(("folder", path));
+            let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+            if folder_row(ui, t, path, depth, Some(state.is_open())) {
+                state.toggle(ui);
+            }
+            state.store(ui.ctx());
+            if state.is_open() {
+                tree_level(ui, t, path, depth + 1);
+            }
+        } else {
+            folder_row(ui, t, path, depth, None);
+        }
+    }
+}
+
+impl App {
+    pub(super) fn list(&mut self, ui: &mut Ui) {
+        let t = tok(ui);
+        let ctx = ui.ctx().clone();
+        let enabled = !self.working;
+        let search_id = Id::unique("search");
+        let mut go_add = false;
+        let mut go_refresh = false;
+        let mut go_settings = false;
+
+        if self.folder_dialog.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            self.focus_field = true;
+        }
+
+        let mut tree_actions: Vec<TreeAction> = vec![];
+        let recent_count = self.conns.iter().filter(|c| c.last_used.is_some()).count().min(RECENT_LIMIT);
+        egui::Panel::left("folders")
+            .resizable(true)
+            .default_size(220.0)
+            .size_range(180.0..=320.0)
+            .frame(Frame::new().fill(t.side).inner_margin(Margin { left: 8, right: 8, top: 12, bottom: 8 }))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0; // 32 px rows on a 34 px pitch
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        if nav_row(ui, Nav { icon: SETTINGS, label: "Settings", count: None, selected: false, depth: 0, chevron: None }).0.clicked() {
+                            go_settings = true;
+                        }
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(8.0);
+                                    let (mark, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                                    ui.painter().rect_filled(mark, 5, t.primary);
+                                    ui.painter().text(mark.center(), Align2::CENTER_CENTER, MONITOR.to_string(), FontId::new(12.0, icons()), t.canvas);
+                                    ui.label(semi("rdp-launcher").size(14.0));
+                                });
+                                ui.add_space(14.0);
+                                if nav_row(ui, Nav { icon: CLOCK, label: "Recent", count: Some(recent_count), selected: self.view == View::Recent, depth: 0, chevron: None }).0.clicked() {
+                                    tree_actions.push(TreeAction::Select(View::Recent));
+                                }
+                                let all = nav_row(ui, Nav { icon: LIST, label: "All connections", count: Some(self.conns.len()), selected: self.view == View::All, depth: 0, chevron: None }).0;
+                                if let Some(key) = drop_target(ui, &all) {
+                                    tree_actions.push(TreeAction::Drop(key, String::new()));
+                                }
+                                if all.clicked() {
+                                    tree_actions.push(TreeAction::Select(View::All));
+                                }
+                                ui.add_space(14.0);
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().interact_size.y = 20.0;
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new("Folders").size(12.0).color(t.muted));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.add_space(4.0);
+                                            if icon_button(ui, FOLDER_PLUS, 20.0, 14.0).on_hover_text("New folder").clicked() {
+                                                tree_actions.push(TreeAction::New(String::new()));
+                                            }
+                                        });
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                let mut tree = Tree { folders: &self.folders, conns: &self.conns, view: &self.view, actions: &mut tree_actions };
+                                tree_level(ui, &mut tree, "", 0);
+                            });
+                        });
+                    });
+                });
+            });
+
+        // The sidebar runs the full height; the top bar sits over the table only.
+        egui::Panel::top("topbar").show_separator_line(false).frame(Frame::new().fill(t.canvas).inner_margin(Margin::symmetric(20, 12))).show(ui, |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 250.0).clamp(160.0, 360.0);
+                    let r = ui.add(
+                        text_edit(&mut self.search)
+                            .id(search_id)
+                            .hint_text("Search")
+                            .desired_width(width)
+                            .margin(Margin { left: 32, right: 68, top: 6, bottom: 6 }),
+                    );
+                    if std::mem::take(&mut self.focus_field) {
+                        r.request_focus();
+                    }
+                    if r.changed() {
+                        self.selected_key = None;
+                    }
+                    ui.painter().text(pos2(r.rect.left() + 17.0, r.rect.center().y), Align2::CENTER_CENTER, SEARCH.to_string(), FontId::new(14.0, icons()), t.muted);
+                    let mut key_ui = ui.new_child(UiBuilder::new().max_rect(r.rect.shrink2(Vec2::new(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+                    keycap(&mut key_ui, "Ctrl F", t.secondary, t.control);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        go_add = primary_button(ui, Some(PLUS), "New connection", Some("Ctrl N")).clicked();
+                        go_refresh = icon_button(ui, REFRESH, 32.0, 16.0).on_hover_text("Refresh (F5)").clicked();
+                    });
+                });
+            });
+        });
+        if go_add {
+            self.open_editor(None);
+        }
+        if go_refresh {
+            self.send(Cmd::Refresh);
+        }
+
+        let rows: Vec<Connection> = visible(&self.conns, &self.view, &self.search, self.sort).into_iter().cloned().collect();
+        self.shown = rows.len();
+        let mut sel = rows.iter().position(|c| Some(c.key()) == self.selected_key).unwrap_or(0);
+        self.selected_key = rows.get(sel).map(Connection::key);
+
+        let mut row_action: Option<RowAction> = None;
+        egui::CentralPanel::default().frame(Frame::new().fill(t.canvas).inner_margin(Margin::symmetric(20, 0))).show(ui, |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                // Inline Passbolt prompt: locals stay usable while Passbolt waits for its passphrase.
+                let mut enter_consumed = false;
+                if self.unlock.1 {
+                    bar(ui, true, |ui| {
+                        ui.label(icon(LOCK, 16.0, t.muted));
+                        ui.label(RichText::new("Passbolt is locked").color(t.secondary));
+                        let r = ui.add(text_edit(&mut self.unlock_passphrase).password(true).hint_text("Passbolt passphrase").desired_width(260.0));
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        enter_consumed = enter;
+                        if (ui.button("Unlock").clicked() || enter) && !self.unlock_passphrase.is_empty() {
+                            self.submit_unlock();
+                        }
+                    });
+                }
+                if let Some((_, name)) = self.confirm_delete.clone() {
+                    bar(ui, false, |ui| {
+                        ui.label(format!("Delete {name}?"));
+                        if ui.button("Delete").clicked() {
+                            let (id, _) = self.confirm_delete.take().unwrap();
+                            self.send(Cmd::DeleteLocal { id });
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.confirm_delete = None;
+                        }
+                    });
+                }
+
+                // Keyboard: only while nothing but the search box has focus and no command or dialog is open.
+                let free = !self.working
+                    && self.confirm_delete.is_none()
+                    && self.folder_dialog.is_none()
+                    && !egui::Popup::is_any_open(&ctx)
+                    && ctx.memory(|m| m.focused()).is_none_or(|f| f == search_id);
+                if free {
+                    let (down, up, enter, new, refresh) = ctx.input(|i| {
+                        (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::Enter), i.modifiers.command && i.key_pressed(Key::N), i.key_pressed(Key::F5))
+                    });
+                    if down && sel + 1 < rows.len() {
+                        sel += 1;
+                        self.scroll_to_selected = true;
+                    }
+                    if up && sel > 0 {
+                        sel -= 1;
+                        self.scroll_to_selected = true;
+                    }
+                    self.selected_key = rows.get(sel).map(Connection::key);
+                    if enter && !enter_consumed {
+                        row_action = rows.get(sel).map(|c| RowAction::Connect(c.key()));
+                    }
+                    if new {
+                        self.open_editor(None);
+                    }
+                    if refresh {
+                        self.send(Cmd::Refresh);
+                    }
+                }
+
+                if rows.is_empty() {
+                    let none_yet = self.conns.is_empty();
+                    let text = if none_yet {
+                        "No connections yet. Add one, or connect Passbolt in Settings."
+                    } else if !self.search.trim().is_empty() {
+                        "No matches."
+                    } else if matches!(self.view, View::Folder(_)) {
+                        "This folder is empty. Drag connections here."
+                    } else {
+                        "No recent connections yet."
+                    };
+                    let below = if none_yet { 80.0 } else { 20.0 };
+                    ui.add_space(((ui.available_height() - below) * 0.4).max(8.0)); // a little above the middle
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(text).color(t.secondary));
+                        if none_yet {
+                            ui.add_space(8.0);
+                            if ui.button("New connection").clicked() { // the top bar keeps the one primary
+                                self.open_editor(None);
+                            }
+                        }
+                    });
+                } else {
+                    self.table(ui, &rows, sel, &mut row_action);
+                }
+            });
+        });
+
+        self.apply_tree_actions(tree_actions);
+        self.folder_dialog(&ctx);
+        self.drag_ghost(&ctx);
+        if let Some(action) = row_action {
+            self.apply_row_action(&rows, action);
+        }
+        if go_settings {
+            self.go(super::Screen::Settings);
+            ctx.request_repaint();
+        }
+    }
+
+    fn table(&mut self, ui: &mut Ui, rows: &[Connection], sel: usize, action: &mut Option<RowAction>) {
+        let t = tok(ui);
+        let show_folder = !self.search.trim().is_empty() || !matches!(self.view, View::Folder(_));
+        let mut sort = self.sort;
+        let mut selected = sel;
+        let folders = &self.folders;
+        // Start widths as shares of the space left after Source, so every column fits at the minimum window size.
+        let share = (ui.available_width() - 100.0 - ui.spacing().item_spacing.x * 4.0).max(300.0);
+        let parts: &[f32] = if show_folder { &[0.34, 0.24, 0.18, 0.24] } else { &[0.44, 0.32, 0.24] };
+        let mut builder = TableBuilder::new(ui)
+            .id_salt(("connections", show_folder))
+            .striped(false)
+            .resizable(true)
+            .sense(Sense::click_and_drag())
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::initial(share * parts[0]).at_least(80.0).clip(true))
+            .column(Column::initial(share * parts[1]).at_least(80.0).clip(true))
+            .column(Column::initial(share * parts[2]).at_least(60.0).clip(true));
+        if show_folder {
+            builder = builder.column(Column::initial(share * parts[3]).at_least(60.0).clip(true));
+        }
+        builder = builder.column(Column::remainder().at_least(70.0));
+        if std::mem::take(&mut self.scroll_to_selected) {
+            builder = builder.scroll_to_row(selected, None);
+        }
+        // egui_extras paints a selected row's text in `selection.stroke` (the focus ring color): reset it per cell.
+        let plain = |ui: &mut Ui| ui.visuals_mut().override_text_color = None;
+        builder
+            .header(32.0, |mut header| {
+                header.col(|ui| sort_header(ui, "Name", SortCol::Name, &mut sort));
+                header.col(|ui| sort_header(ui, "Address", SortCol::Address, &mut sort));
+                header.col(|ui| sort_header(ui, "User", SortCol::User, &mut sort));
+                if show_folder {
+                    header.col(|ui| sort_header(ui, "Folder", SortCol::Folder, &mut sort));
+                }
+                header.col(|ui| sort_header(ui, "Source", SortCol::Source, &mut sort));
+            })
+            .body(|body| {
+                body.rows(ROW_HEIGHT, rows.len(), |mut row| {
+                    let i = row.index();
+                    let c = &rows[i];
+                    row.set_selected(i == selected);
+                    row.col(|ui| {
+                        plain(ui);
+                        ui.add(egui::Label::new(semi(&c.name).color(t.primary)).truncate());
+                    });
+                    row.col(|ui| {
+                        plain(ui);
+                        ui.add(egui::Label::new(RichText::new(&c.address).color(t.secondary)).truncate());
+                    });
+                    row.col(|ui| {
+                        plain(ui);
+                        ui.add(egui::Label::new(RichText::new(&c.username).color(t.secondary)).truncate());
+                    });
+                    if show_folder {
+                        row.col(|ui| {
+                            plain(ui);
+                            ui.add(egui::Label::new(RichText::new(if c.folder.is_empty() { "(root)" } else { &c.folder }).color(t.secondary)).truncate());
+                        });
+                    }
+                    row.col(|ui| {
+                        plain(ui);
+                        let (dot, word) = if c.source == Source::Local { (t.accent, "Local") } else { (t.muted, "Passbolt") };
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.0, dot);
+                        ui.label(RichText::new(word).color(t.secondary));
+                    });
+                    let resp = row.response();
+                    resp.dnd_set_drag_payload(c.key());
+                    if resp.clicked() || resp.secondary_clicked() {
+                        selected = i;
+                    }
+                    if resp.double_clicked() {
+                        *action = Some(RowAction::Connect(c.key()));
+                    }
+                    resp.context_menu(|ui| {
+                        let item = |cp: char, label: &'static str| Button::new((icon(cp, 14.0, t.muted), label));
+                        if ui.add(item(LOG_IN, "Connect")).clicked() {
+                            *action = Some(RowAction::Connect(c.key()));
+                            ui.close();
+                        }
+                        let local = c.source == Source::Local;
+                        if ui.add_enabled(local, item(PENCIL, "Edit")).clicked() {
+                            *action = Some(RowAction::Edit(c.key()));
+                            ui.close();
+                        }
+                        ui.menu_button((icon(FOLDER_INPUT, 14.0, t.muted), "Move to folder"), |ui| {
+                            for target in std::iter::once(&String::new()).chain(folders.iter()) {
+                                let label = if target.is_empty() { "(root)" } else { target.as_str() };
+                                if ui.add_enabled(*target != c.folder, Button::new(label)).clicked() {
+                                    *action = Some(RowAction::Move(c.key(), target.clone()));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if ui.add_enabled(local, item(TRASH, "Delete")).clicked() {
+                            *action = Some(RowAction::Delete(c.key()));
+                            ui.close();
+                        }
+                    });
+                });
+            });
+        self.sort = sort;
+        self.selected_key = rows.get(selected).map(Connection::key);
+    }
+
+    fn apply_tree_actions(&mut self, actions: Vec<TreeAction>) {
+        for action in actions {
+            match action {
+                TreeAction::Select(view) => {
+                    self.view = view;
+                    self.view_chosen = true;
+                    self.selected_key = None;
+                    self.search.clear();
+                }
+                TreeAction::New(parent) => self.folder_dialog = Some(FolderDialog { op: FolderOp::New(parent), text: String::new(), error: None, focus: true }),
+                TreeAction::Rename(path) => {
+                    let text = leaf_of(&path).to_string();
+                    self.folder_dialog = Some(FolderDialog { op: FolderOp::Rename(path), text, error: None, focus: true });
+                }
+                TreeAction::Delete(path) => self.send(Cmd::DeleteFolder { path }),
+                TreeAction::Drop(key, folder) => self.move_key(&key, folder),
+            }
+        }
+    }
+
+    fn move_key(&mut self, key: &str, folder: String) {
+        let Some(c) = self.conns.iter().find(|c| c.key() == key) else { return };
+        if c.folder != folder {
+            let cmd = Cmd::MoveToFolder { id: c.id.clone(), source: c.source, folder };
+            self.send(cmd);
+        }
+    }
+
+    fn apply_row_action(&mut self, rows: &[Connection], action: RowAction) {
+        let find = |key: &str| rows.iter().find(|c| c.key() == key);
+        match action {
+            RowAction::Connect(key) => {
+                if let (None, Some(c)) = (&self.confirm_delete, find(&key)) {
+                    self.send(Cmd::Connect { id: c.id.clone(), source: c.source });
+                    self.search.clear();
+                    self.selected_key = None;
+                    self.focus_field = true;
+                }
+            }
+            RowAction::Edit(key) => {
+                if let Some(c) = find(&key) {
+                    self.open_editor(Some(c));
+                }
+            }
+            RowAction::Delete(key) => {
+                if let Some(c) = find(&key) {
+                    self.confirm_delete = Some((c.id.clone(), c.name.clone()));
+                }
+            }
+            RowAction::Move(key, folder) => self.move_key(&key, folder),
+        }
+    }
+
+    /// Small label that follows the pointer while a row is dragged.
+    fn drag_ghost(&self, ctx: &egui::Context) {
+        let Some(key) = egui::DragAndDrop::payload::<String>(ctx) else { return };
+        let (Some(pos), Some(c)) = (ctx.pointer_interact_pos(), self.conns.iter().find(|c| c.key() == *key)) else { return };
+        egui::Area::new(Id::unique("drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(14.0, 14.0)).interactable(false).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(&c.name));
+        });
+    }
+
+    fn folder_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.folder_dialog.take() else { return };
+        let (title, button) = match &d.op {
+            FolderOp::New(parent) if parent.is_empty() => ("New folder".to_string(), "Create"),
+            FolderOp::New(parent) => (format!("New subfolder in {parent}"), "Create"),
+            FolderOp::Rename(_) => ("Rename folder".to_string(), "Rename"),
+        };
+        let error_color = ctx.global_style().visuals.error_fg_color;
+        let (mut submit, mut cancel) = (false, false);
+        let modal = egui::Modal::new(Id::unique("folder-dialog")).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.heading(title);
+            let r = ui.add(text_edit(&mut d.text).hint_text("Folder name").desired_width(f32::INFINITY));
+            if std::mem::take(&mut d.focus) {
+                r.request_focus();
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if let Some(e) = &d.error {
+                ui.colored_label(error_color, e);
+            }
+            let ok = !d.text.trim().is_empty();
+            ui.horizontal(|ui| {
+                submit = ui.add_enabled_ui(ok, |ui| primary_button(ui, None, button, None)).inner.clicked() || (enter && ok);
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if modal.should_close() {
+            cancel = true;
+        }
+        if cancel {
+            return;
+        }
+        if submit {
+            let parent = match &d.op {
+                FolderOp::New(parent) => parent.as_str(),
+                FolderOp::Rename(from) => parent_of(from),
+            };
+            match normalize_folder(&format!("{parent}/{}", d.text)) {
+                Ok(path) => {
+                    match &d.op {
+                        FolderOp::New(_) => self.send(Cmd::CreateFolder { path }),
+                        FolderOp::Rename(from) if *from != path => self.send(Cmd::RenameFolder { from: from.clone(), to: path }),
+                        FolderOp::Rename(_) => {}
+                    }
+                    return;
+                }
+                Err(e) => d.error = Some(e),
+            }
+        }
+        self.folder_dialog = Some(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn(name: &str, folder: &str, last_used: Option<u64>) -> Connection {
+        Connection { id: name.into(), source: Source::Local, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: folder.into(), last_used }
+    }
+
+    #[test]
+    fn visible_by_view_search_and_sort() {
+        let all: Vec<_> = (0..12).map(|i| conn(&format!("c{i:02}"), if i < 3 { "A/B" } else { "" }, Some(100 + i))).chain([conn("never", "A", None), conn("AB", "AB", None)]).collect();
+        let names = |v: Vec<&Connection>| v.into_iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let recent = names(visible(&all, &View::Recent, "", None));
+        assert_eq!((recent.len(), recent[0].as_str(), recent[9].as_str()), (10, "c11", "c02"));
+        assert_eq!(names(visible(&all, &View::Folder("A".into()), "", None)), ["c00", "c01", "c02", "never"]);
+        assert_eq!(names(visible(&all, &View::Folder("A".into()), "never", None)), ["never"].map(String::from)); // search is global
+        assert_eq!(names(visible(&all, &View::Folder("A/B".into()), "ab", None)), ["AB"]);
+        let desc = names(visible(&all, &View::Folder("A".into()), "", Some((SortCol::Name, false))));
+        assert_eq!(desc[0], "never");
+    }
+}

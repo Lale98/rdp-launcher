@@ -1,0 +1,22 @@
+[package]
+name = "rdp-launcher"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Windows RDP launcher with local connections and optional Passbolt"
+
+[dependencies]
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
+eframe = "0.38.0"
+egui_extras = "0.38.0"
+pgp = "0.22"
+urlencoding = "2"
+reqwest = { version = "0.13", features = ["blocking", "json", "cookies"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_RemoteDesktop"] }
+
+[dev-dependencies]
+rand = "0.8"

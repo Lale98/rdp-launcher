@@ -1,0 +1,94 @@
+# RDP Launcher
+
+A small Windows app that keeps your Remote Desktop connections in one searchable list and starts `mstsc` with the saved credentials, without a password prompt. Connections can be stored locally and, optionally, read from a [Passbolt](https://www.passbolt.com/) server.
+
+## Build
+
+Requires Windows 10/11 and a recent Rust toolchain.
+
+```
+cargo build --release
+```
+
+The executable is `target\release\rdp-launcher.exe`.
+
+## First start
+
+The first time the app runs it asks how local connections are protected:
+
+- **Windows account (DPAPI):** no password to remember. The data can only be opened by your Windows user on this PC.
+- **Master password:** the data is encrypted with a key derived from a password you choose. You are asked for it at every start and after the Windows session is locked. If you forget it, local connections cannot be recovered.
+
+## Local connections
+
+Use **Add** (`Ctrl+N`) to save a name, address (`host` or `host:port`), username, folder and password. **Edit** and **Delete** (right-click a row) work on local rows only. When editing, an empty password keeps the current one; tick **Clear password** to remove it (mstsc will then ask for it).
+
+In the list: type to search all folders (name, address, username), click a column header to sort, use the arrow keys, `Enter` or a double click to connect, `F5` to refresh.
+
+## Folders and recent
+
+Folders are listed on the left: **Recent** (the last 10 connections you started), **All**, and your folder tree. Create folders with **New folder**; right-click a folder to add a subfolder, rename or delete it (only an empty folder can be deleted). Move a connection by dragging its row onto a folder (drop it on **All** for the root) or with **Move to folder** in the row menu.
+
+- Passbolt folders are mirrored in the tree.
+- Moving a Passbolt connection only changes it in this app; nothing is written to the Passbolt server.
+- Folders, moves and recent connections are stored encrypted together with the local connections. After the first save with this version, an older version of the app can no longer read `connections.bin`.
+
+The theme follows the Windows light/dark setting.
+
+## Passbolt (optional)
+
+Open **Settings** and enter the server URL, the path of your private key file (`.asc`, exported from Passbolt) and its passphrase. After connecting you can delete the `.asc` file: the key is stored encrypted by the app.
+
+- Only resources whose URI has the form `rdp://host[:port]` are shown, with source `Passbolt`. The resource username and password are used to connect.
+- If the server asks for a second factor, only **TOTP** (the 6-digit code) is supported. The device is remembered when the server allows it.
+- The server's key fingerprint is pinned when you connect: the check detects a server key change and the app then refuses to connect. Transport security relies on HTTPS (the URL must start with `https://`).
+- When Passbolt is connected, its passphrase is asked after each start and after each Windows lock (the passphrase is never stored).
+- Passbolt is always optional: if it is unreachable or the passphrase is wrong, local connections keep working.
+- Resources with encrypted metadata (Passbolt v5) are implemented but untested.
+
+Example: server `https://passbolt.example.com`, resource URI `rdp://10.0.0.5:3390`, username `alice`.
+
+## Configuration
+
+All app files live in `%APPDATA%\rdp-launcher` (`config.toml`, `connections.bin`, `key.bin`, `mfa.bin`). `config.toml` is plain text and holds no secrets:
+
+- `local_protection`: `"dpapi"` or `"master"`, chosen at first start.
+- `[passbolt]` table (written by Settings): `url` and `server_fingerprint`.
+- `rdp_options`: the lines are added as they are to every generated `.rdp` file:
+
+```toml
+rdp_options = [
+    "screen mode id:i:2",
+    "use multimon:i:0",
+    "redirectclipboard:i:1",
+]
+```
+
+Any [RDP file setting](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/rdp-files) can be added here.
+
+## Security model
+
+Files in `%APPDATA%\rdp-launcher\`:
+
+| File | Content | Protection |
+|------|---------|------------|
+| `config.toml` | protection mode, Passbolt URL and server fingerprint, `rdp_options` | none (no secrets) |
+| `connections.bin` | local connections and passwords, plus folders, moves and recent connections | DPAPI, or XChaCha20-Poly1305 with an Argon2id-derived key (master password) |
+| `key.bin` | your Passbolt private key (still passphrase-protected) | DPAPI |
+| `mfa.bin` | Passbolt "remember device" cookie | DPAPI |
+
+- Passwords, passphrases, the master password and tokens are never written to disk in clear text and never logged. The Passbolt passphrase and the master key are kept in memory only.
+- To connect, a temporary `rdp-launcher-*.rdp` file is created in `%TEMP%` with the password as a DPAPI blob (not clear text). It is deleted 10 seconds after mstsc starts; any left over (the app closed within 10 seconds, or a crash) are removed at the next start. mstsc shows its "unknown publisher" consent dialog for unsigned `.rdp` files.
+- When the Windows session is locked (`Win+L`) the master key and the Passbolt passphrase are dropped from memory; unlock again on return.
+
+## Starting over
+
+Close the app and delete `%APPDATA%\rdp-launcher` (local connections are lost). DPAPI-protected data cannot be read on another PC or Windows profile.
+
+## Fonts
+
+The UI uses [Inter](https://rsms.me/inter/), under the SIL Open Font License; the license text is in `assets/fonts/OFL.txt`. Icons come from [Lucide](https://lucide.dev/), under the ISC license; the license text is in `assets/fonts/LUCIDE-LICENSE.txt`.
+
+## License
+
+MIT OR Apache-2.0, at your option. See `LICENSE-MIT` and `LICENSE-APACHE`.
