@@ -2,6 +2,14 @@
 
 A small Windows app that keeps your Remote Desktop connections in one searchable list and starts `mstsc` with the saved credentials, without a password prompt. Connections can be stored locally and, optionally, read from a [Passbolt](https://www.passbolt.com/) server.
 
+## Download
+
+Get `rdp-launcher-vX.Y.Z-windows-x64.exe` from the [Releases](../../releases) page. It is a single file with no installer, for Windows 10/11.
+
+The exe is not code-signed, so the first time you run it Windows SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**. If you prefer, build it yourself from source (below).
+
+To publish a release, set `version` in `Cargo.toml`, merge it, then push a matching tag (`git tag v0.1.0`, `git push origin v0.1.0`). The release workflow builds the exe and attaches it.
+
 ## Build
 
 Requires Windows 10/11 and a recent Rust toolchain.
