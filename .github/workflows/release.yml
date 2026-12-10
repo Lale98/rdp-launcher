@@ -1,0 +1,30 @@
+name: Release
+
+# Push a tag like v0.1.0: builds on Windows and publishes a GitHub release with the exe attached.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tag must match the Cargo.toml version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version" }
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item target/release/rdp-launcher.exe "rdp-launcher-${{ github.ref_name }}-windows-x64.exe"
+          gh release create "${{ github.ref_name }}" "rdp-launcher-${{ github.ref_name }}-windows-x64.exe" --title "${{ github.ref_name }}" --generate-notes
