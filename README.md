@@ -8,7 +8,7 @@ Get `rdp-launcher-vX.Y.Z-windows-x64.exe` from the [Releases](../../releases) pa
 
 The exe is not code-signed, so the first time you run it Windows SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**. If you prefer, build it yourself from source (below).
 
-To publish a release, set `version` in `Cargo.toml`, merge it, then push a matching tag (`git tag v0.1.0`, `git push origin v0.1.0`). The release workflow builds the exe and attaches it.
+To publish a release, push a tag `vX.Y.Z` on any commit (`git tag v0.2.0`, `git push origin v0.2.0`). The tag is the version: the release workflow writes it into `Cargo.toml` before building, so there is no version bump to commit.
 
 A Bitbucket mirror can publish the same tag too: `bitbucket-pipelines.yml` cross-compiles the exe on Linux (MinGW-w64) and uploads it to the repository's Downloads page. It needs a secured repository variable `BB_ACCESS_TOKEN`, a repository access token with the "Repositories: Write" scope.
 

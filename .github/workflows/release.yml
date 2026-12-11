@@ -14,11 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Tag must match the Cargo.toml version
-        shell: pwsh
+      - name: Take the version from the tag
+        shell: bash
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version" }
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || { echo "Tag $GITHUB_REF_NAME is not v<major>.<minor>.<patch>"; exit 1; }
+          sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
+          sed -i "/^name = \"rdp-launcher\"$/{n;s/^version = .*/version = \"$VERSION\"/}" Cargo.lock
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Publish the release

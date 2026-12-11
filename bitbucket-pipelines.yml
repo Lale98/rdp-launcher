@@ -1,4 +1,4 @@
-# Bitbucket Pipelines: on a tag like v0.1.0, cross-compiles the Windows exe on Linux
+# Bitbucket Pipelines: on a tag like v0.1.0 (any branch), cross-compiles the Windows exe on Linux
 # (x86_64-pc-windows-gnu, MinGW-w64) and uploads it to the repository's Downloads page.
 # Tests run in the GitHub workflow: they need Windows APIs, so they are not run here.
 #
@@ -19,9 +19,17 @@ definitions:
         script:
           - apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 cmake nasm
           - rustup target add x86_64-pc-windows-gnu
-          - VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          # On a tag, the tag must match the version in Cargo.toml; a manual run uses that version.
-          - 'if [ -n "$BITBUCKET_TAG" ] && [ "v$VERSION" != "$BITBUCKET_TAG" ]; then echo "Tag $BITBUCKET_TAG does not match Cargo.toml version $VERSION"; exit 1; fi'
+          # The tag is the version: v1.2.3 is written into Cargo.toml and Cargo.lock before the build.
+          # A manual run (no tag) keeps the version already in Cargo.toml.
+          - |
+            if [ -n "$BITBUCKET_TAG" ]; then
+              VERSION="${BITBUCKET_TAG#v}"
+              echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || { echo "Tag $BITBUCKET_TAG is not v<major>.<minor>.<patch>"; exit 1; }
+              sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
+              sed -i "/^name = \"rdp-launcher\"$/{n;s/^version = .*/version = \"$VERSION\"/}" Cargo.lock
+            else
+              VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+            fi
           - RELEASE="v$VERSION"
           - export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
           - export RUSTFLAGS="-C target-feature=+crt-static" # no MinGW runtime DLLs next to the exe
