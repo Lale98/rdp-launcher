@@ -50,7 +50,10 @@ pub struct Tok {
     pub active: Color32,
     pub hover: Color32,
     pub hairline: Color32,
+    /// Field and button borders: 3:1 against the surfaces they sit on.
     pub control: Color32,
+    /// Text selection highlight.
+    pub text_sel: Color32,
     pub primary: Color32,
     pub secondary: Color32,
     pub muted: Color32,
@@ -61,6 +64,8 @@ pub struct Tok {
     /// TapMyLife orange: only the selected sidebar row.
     pub brand: Color32,
     pub brand_subtle: Color32,
+    /// The selected sidebar icon: the bright orange is 2.1:1 on the light brand_subtle.
+    pub brand_icon: Color32,
     /// The "Local" source dot.
     pub success: Color32,
     /// Keycap colors on the primary button fill.
@@ -80,23 +85,25 @@ static DARK: Tok = Tok {
     active: rgb(0x243049),
     hover: rgb(0x18202f),
     hairline: rgb(0x243049),
-    control: rgb(0x34425e),
+    control: rgb(0x6b7a94),
+    text_sel: rgb(0x34425e),
     primary: rgb(0xe6eaf0),
     secondary: rgb(0xaab4c3),
-    muted: rgb(0x8c97a8),
+    muted: rgb(0x949fb0),
     btn: rgb(0xcfd6e2),
     btn_label: rgb(0x162033),
     accent: rgb(0x8fa0bf),
     error: rgb(0xf87171),
     brand: rgb(0xf7941e),
     brand_subtle: rgb(0x2a2216),
+    brand_icon: rgb(0xf7941e),
     success: rgb(0x4fb37f),
     kc_btn_fg: rgb(0x4b5565),
     kc_btn_border: rgb(0x7b8798),
 };
 
-// The --ds-* tokens of tap-suite-frontend (suite-lib/assets/styles/suite-main.scss). Muted is text-tertiary:
-// text-muted (#7b8798) is 3.6:1 on white, too low for 11-12 px labels.
+// The --ds-* tokens of tap-suite-frontend (suite-lib/assets/styles/suite-main.scss). Muted sits between text-secondary
+// and text-muted (#7b8798, 3.6:1 on white): 4.5:1 on every light surface and still lighter than secondary.
 static LIGHT: Tok = Tok {
     side: rgb(0xf8f9fb),         // bg-subtle
     canvas: rgb(0xffffff),       // bg-surface
@@ -104,16 +111,18 @@ static LIGHT: Tok = Tok {
     active: rgb(0xeef1f4),       // bg-muted
     hover: rgb(0xf8f9fb),        // bg-subtle
     hairline: rgb(0xdde3ea),     // border-default
-    control: rgb(0xccd4e0),      // bg-divider
+    control: rgb(0x7b8798),      // text-muted
+    text_sel: rgb(0xccd4e0),     // bg-divider
     primary: rgb(0x162033),      // text-primary
     secondary: rgb(0x4b5565),    // text-secondary
-    muted: rgb(0x4a5466),        // text-tertiary
+    muted: rgb(0x636e80),
     btn: rgb(0x4e5c78),          // bg-secondary-default
     btn_label: rgb(0xffffff),    // text-inverse
     accent: rgb(0x4e5c78),       // border-focus
     error: rgb(0xe7000b),        // icon-check-denied
     brand: rgb(0xf7941e),        // bg-brand-default
     brand_subtle: rgb(0xfff4e5), // bg-brand-subtle
+    brand_icon: rgb(0x8f4d06),   // text-brand
     success: rgb(0x2e8b57),      // icon-step-done
     kc_btn_fg: rgb(0xdde3ea),
     kc_btn_border: rgb(0xa5b0be),
@@ -158,7 +167,7 @@ fn tune(ctx: &egui::Context, theme: Theme, t: &'static Tok) {
         let v = &mut style.visuals;
         // Text selection and the keyboard focus ring: the ring is `selection.stroke` (slate). Table cells of a
         // selected row get their text color reset in `list.rs`, so the stroke color never reaches the text.
-        v.selection.bg_fill = t.control;
+        v.selection.bg_fill = t.text_sel;
         v.selection.stroke = Stroke::new(1.0, t.accent);
         v.hyperlink_color = t.primary;
         v.panel_fill = t.canvas;

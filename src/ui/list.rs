@@ -138,7 +138,7 @@ fn nav_row(ui: &mut Ui, n: Nav) -> (Response, bool) {
     } else if hot {
         p.rect_filled(rect, 6, t.raised);
     }
-    let icon_color = if n.selected { t.brand } else { t.muted };
+    let icon_color = if n.selected { t.brand_icon } else { t.muted };
     let label_color = if n.selected || hot { t.primary } else { t.secondary };
     if let Some(state) = n.chevron {
         if let Some(open) = state {
@@ -155,9 +155,12 @@ fn nav_row(ui: &mut Ui, n: Nav) -> (Response, bool) {
         let color = if n.selected { t.secondary } else { t.muted };
         right = p.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, count.to_string(), FontId::new(12.0, FontFamily::Proportional), color).left() - 8.0;
     }
-    let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(right.max(x), rect.bottom()));
-    p.with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, n.label, FontId::new(13.0, FontFamily::Proportional), label_color);
-    (resp, toggled)
+    let mut job = egui::text::LayoutJob::simple_singleline(n.label.into(), FontId::new(13.0, FontFamily::Proportional), label_color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - x);
+    let galley = p.layout_job(job);
+    let elided = galley.elided;
+    p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, label_color);
+    (if elided { resp.on_hover_text(n.label) } else { resp }, toggled)
 }
 
 fn sort_header(ui: &mut Ui, label: &str, col: SortCol, sort: &mut Option<(SortCol, bool)>) {
@@ -486,7 +489,8 @@ impl App {
             if !c.username.is_empty() {
                 item(ui, "User", &c.username);
             }
-            item(ui, "Folder", if c.folder.is_empty() { "(root)" } else { &c.folder });
+            // Spaced separators let a long path wrap between folders instead of inside a name.
+            item(ui, "Folder", &if c.folder.is_empty() { "(root)".into() } else { c.folder.replace('/', " / ") });
             item(ui, "Source", if c.source == Source::Local { "Local" } else { "Passbolt" });
             if !c.description.is_empty() {
                 item(ui, "Description", &c.description);
@@ -575,6 +579,11 @@ impl App {
                         ui.label(RichText::new(word).color(t.secondary));
                     });
                     let resp = row.response();
+                    if i == sel {
+                        // The row tint alone is 1.1:1 on the canvas: the bar marks the selection.
+                        let painter = resp.ctx.layer_painter(resp.layer_id);
+                        painter.vline(resp.rect.left() + 1.0, resp.rect.top() + 6.0..=resp.rect.bottom() - 6.0, Stroke::new(2.0, t.accent));
+                    }
                     resp.dnd_set_drag_payload(c.key());
                     if resp.clicked() || resp.secondary_clicked() {
                         selected = i;
