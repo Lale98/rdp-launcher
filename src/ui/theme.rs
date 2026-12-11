@@ -77,29 +77,30 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-// Derived from the light slate scale: the design system has no dark theme.
+// The graphite dark theme: the design system has no dark theme, and the orange stays out of it
+// (no sidebar selection bar, the selected icon in secondary as the rest of the row).
 static DARK: Tok = Tok {
-    side: rgb(0x0f1522),
-    canvas: rgb(0x141b2a),
-    raised: rgb(0x1b2436),
-    active: rgb(0x243049),
-    hover: rgb(0x18202f),
-    hairline: rgb(0x243049),
-    control: rgb(0x6b7a94),
-    text_sel: rgb(0x34425e),
-    primary: rgb(0xe6eaf0),
-    secondary: rgb(0xaab4c3),
-    muted: rgb(0x949fb0),
-    btn: rgb(0xcfd6e2),
-    btn_label: rgb(0x162033),
-    accent: rgb(0x8fa0bf),
+    side: rgb(0x111111),
+    canvas: rgb(0x161616),
+    raised: rgb(0x1e1e1e),
+    active: rgb(0x262626),
+    hover: rgb(0x1c1c1c),
+    hairline: rgb(0x262626),
+    control: rgb(0x3a3a3a),
+    text_sel: rgb(0x3a3a3a),
+    primary: rgb(0xededed),
+    secondary: rgb(0xb4b4b4),
+    muted: rgb(0x8f8f8f),
+    btn: rgb(0xededed),
+    btn_label: rgb(0x111111),
+    accent: rgb(0x3fa58a),
     error: rgb(0xf87171),
-    brand: rgb(0xf7941e),
-    brand_subtle: rgb(0x2a2216),
-    brand_icon: rgb(0xf7941e),
-    success: rgb(0x4fb37f),
-    kc_btn_fg: rgb(0x4b5565),
-    kc_btn_border: rgb(0x7b8798),
+    brand: Color32::TRANSPARENT,
+    brand_subtle: rgb(0x262626),
+    brand_icon: rgb(0xb4b4b4),
+    success: rgb(0x3fa58a),
+    kc_btn_fg: rgb(0x404040),
+    kc_btn_border: rgb(0xb4b4b4),
 };
 
 // The --ds-* tokens of tap-suite-frontend (suite-lib/assets/styles/suite-main.scss). Muted sits between text-secondary
@@ -165,7 +166,7 @@ pub fn install(ctx: &egui::Context, choice: ThemeChoice) {
 fn tune(ctx: &egui::Context, theme: Theme, t: &'static Tok) {
     ctx.style_mut_of(theme, |style| {
         let v = &mut style.visuals;
-        // Text selection and the keyboard focus ring: the ring is `selection.stroke` (slate). Table cells of a
+        // Text selection and the keyboard focus ring: the ring is `selection.stroke` (slate in light, sage in dark). Table cells of a
         // selected row get their text color reset in `list.rs`, so the stroke color never reaches the text.
         v.selection.bg_fill = t.text_sel;
         v.selection.stroke = Stroke::new(1.0, t.accent);
@@ -328,4 +329,34 @@ pub fn icon_button(ui: &mut Ui, cp: char, side: f32, glyph: f32) -> Response {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, cp.to_string(), FontId::new(glyph, icons()), color);
     focus_ring(ui, &resp, 6);
     resp
+}
+
+/// Whether Windows has animations turned off (Settings > Accessibility > Visual effects). Read once.
+fn reduced_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| {
+        let mut on = windows::core::BOOL(1);
+        let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+        read.is_ok() && !on.as_bool()
+    })
+}
+
+/// A 2 px indeterminate bar along the top of the window while work is running, as in api-console.
+/// With animations off in Windows it stands still, as a faint full-width bar.
+pub fn busy_bar(ui: &Ui) {
+    let color = tok(ui).accent;
+    let ctx = ui.ctx();
+    let top = ctx.content_rect();
+    let bar = egui::Rect::from_min_size(top.min, Vec2::new(top.width(), 2.0));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("busy_bar"))).with_clip_rect(bar);
+    if reduced_motion() {
+        painter.rect_filled(bar, 0, color.gamma_multiply(0.6));
+        return;
+    }
+    let w = bar.width() * 0.4;
+    let phase = (ctx.input(|i| i.time) / 1.1).fract() as f32; // one sweep every 1.1 s
+    let x = bar.left() - w + phase * (bar.width() + w);
+    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, bar.top()), Vec2::new(w, 2.0)), 0, color);
+    ctx.request_repaint();
 }

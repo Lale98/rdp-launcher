@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Frame, Key, Margin, RichText};
 
 use self::list::{FolderDialog, SortCol, View};
-use self::theme::{card, keycap, primary_button, text_edit, tok, LOCK};
+use self::theme::{busy_bar, card, keycap, primary_button, text_edit, tok, LOCK};
 
 use crate::config::{Protection, ThemeChoice};
 use crate::connection::Connection;
@@ -550,6 +550,9 @@ impl eframe::App for App {
         let t = tok(ui);
         let error_color = t.error;
         let in_list = self.screen == Screen::List;
+        if self.working {
+            busy_bar(ui);
+        }
         egui::Panel::bottom("status").exact_size(32.0).frame(Frame::new().fill(t.canvas).inner_margin(Margin::symmetric(20, 0))).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 if in_list {
