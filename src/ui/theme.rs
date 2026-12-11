@@ -283,9 +283,19 @@ fn focus_ring(ui: &Ui, resp: &Response, radius: u8) {
 
 /// The one primary button of a screen: optional icon in front, optional keycap behind the label.
 pub fn primary_button(ui: &mut Ui, icon_cp: Option<char>, label: &str, shortcut: Option<&str>) -> Response {
+    button(ui, icon_cp, label, shortcut, true)
+}
+
+/// The primary button's outlined sibling, for the other choice next to it.
+pub fn secondary_button(ui: &mut Ui, label: &str, shortcut: Option<&str>) -> Response {
+    button(ui, None, label, shortcut, false)
+}
+
+fn button(ui: &mut Ui, icon_cp: Option<char>, label: &str, shortcut: Option<&str>, filled: bool) -> Response {
     let t = tok(ui);
-    let label_galley = ui.painter().layout_no_wrap(label.into(), FontId::new(13.0, semibold()), t.btn_label);
-    let key = shortcut.map(|s| keycap_galley(ui, s, t.kc_btn_fg));
+    let (fg, kc_fg, kc_border) = if filled { (t.btn_label, t.kc_btn_fg, t.kc_btn_border) } else { (t.primary, t.muted, t.control) };
+    let label_galley = ui.painter().layout_no_wrap(label.into(), FontId::new(13.0, semibold()), fg);
+    let key = shortcut.map(|s| keycap_galley(ui, s, kc_fg));
     let mut width = 24.0 + label_galley.size().x;
     if icon_cp.is_some() {
         width += 24.0; // 16 px icon and 8 px gap
@@ -294,28 +304,47 @@ pub fn primary_button(ui: &mut Ui, icon_cp: Option<char>, label: &str, shortcut:
         width += 8.0 + k.size().x + 10.0;
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
-    let mut fill = t.btn;
+    let mut fill = if filled { t.btn } else { t.canvas };
     let toward = if ui.visuals().dark_mode { Color32::WHITE } else { Color32::BLACK };
     if !ui.is_enabled() {
         fill = fill.gamma_multiply(0.4);
     } else if resp.is_pointer_button_down_on() {
-        fill = fill.lerp_to_gamma(toward, 0.3);
+        fill = fill.lerp_to_gamma(toward, if filled { 0.3 } else { 0.1 });
     } else if resp.hovered() {
-        fill = fill.lerp_to_gamma(toward, 0.15);
+        fill = fill.lerp_to_gamma(toward, if filled { 0.15 } else { 0.05 });
     }
     let p = ui.painter();
     p.rect_filled(rect, 6, fill);
+    if !filled {
+        p.rect_stroke(rect, 6, Stroke::new(1.0, t.control), StrokeKind::Inside);
+    }
     let mut x = rect.left() + 12.0;
     if let Some(cp) = icon_cp {
-        p.text(egui::pos2(x + 8.0, rect.center().y), Align2::CENTER_CENTER, cp.to_string(), FontId::new(16.0, icons()), t.btn_label);
+        p.text(egui::pos2(x + 8.0, rect.center().y), Align2::CENTER_CENTER, cp.to_string(), FontId::new(16.0, icons()), fg);
         x += 24.0;
     }
-    p.galley(egui::pos2(x, rect.center().y - label_galley.size().y / 2.0), label_galley.clone(), t.btn_label);
+    p.galley(egui::pos2(x, rect.center().y - label_galley.size().y / 2.0), label_galley.clone(), fg);
     if let Some(k) = key {
         let kr = egui::Rect::from_min_size(egui::pos2(x + label_galley.size().x + 8.0, rect.center().y - 8.0), Vec2::new(k.size().x + 10.0, 16.0));
-        paint_keycap(ui, kr, k, t.kc_btn_border);
+        paint_keycap(ui, kr, k, kc_border);
     }
     focus_ring(ui, &resp, 6);
+    resp
+}
+
+/// A small clickable pill with a dot in front: orange in the light theme, the accent in the dark one (which keeps orange out).
+pub fn chip(ui: &mut Ui, label: &str) -> Response {
+    let t = tok(ui);
+    let galley = ui.painter().layout_no_wrap(label.into(), FontId::new(12.0, semibold()), t.brand_icon);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(8.0 + 6.0 + 6.0 + galley.size().x + 10.0, 22.0), Sense::click());
+    let toward = if ui.visuals().dark_mode { Color32::WHITE } else { Color32::BLACK };
+    let fill = if resp.hovered() { t.brand_subtle.lerp_to_gamma(toward, 0.06) } else { t.brand_subtle };
+    let dot = if t.brand == Color32::TRANSPARENT { t.accent } else { t.brand };
+    let p = ui.painter();
+    p.rect_filled(rect, 11, fill);
+    p.circle_filled(egui::pos2(rect.left() + 11.0, rect.center().y), 3.0, dot);
+    p.galley(egui::pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, Color32::PLACEHOLDER);
+    focus_ring(ui, &resp, 11);
     resp
 }
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Frame, Key, Margin, RichText};
 
 use self::list::{FolderDialog, SortCol, View};
-use self::theme::{busy_bar, card, keycap, primary_button, text_edit, tok, LOCK};
+use self::theme::{busy_bar, card, chip, keycap, primary_button, secondary_button, text_edit, tok, LOCK};
 
 use crate::config::{Protection, ThemeChoice};
 use crate::connection::Connection;
@@ -118,6 +118,7 @@ pub struct App {
     /// The start-up update check; it sends the newer version, if any, then closes.
     update_check: Receiver<String>,
     update: Option<String>,
+    confirm_update: bool,
 }
 
 impl App {
@@ -169,6 +170,7 @@ impl App {
             key_pick: None,
             update_check: crate::update::spawn_check(),
             update: None,
+            confirm_update: false,
         }
     }
 
@@ -286,6 +288,35 @@ impl App {
         }
         let busy = self.working || self.key_pick.is_some();
         ctx.request_repaint_after(Duration::from_millis(if busy { 250 } else { 2000 }));
+    }
+
+    fn update_dialog(&mut self, ui: &egui::Ui) {
+        let ctx = ui.ctx();
+        let (true, Some(version)) = (self.confirm_update, self.update.clone()) else { return };
+        let (mut update, mut cancel) = (false, false);
+        let t = tok(ui);
+        let frame = Frame::new().fill(t.canvas).stroke(egui::Stroke::new(1.0, t.hairline)).corner_radius(12).inner_margin(24);
+        let modal = egui::Modal::new(egui::Id::unique("update-dialog")).frame(frame).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.heading(format!("Update to {version}"));
+            ui.add_space(4.0);
+            ui.label(RichText::new("rdp-launcher closes, installs the update and opens again. Open sessions stay open.").color(t.secondary));
+            ui.add_space(20.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                update = primary_button(ui, None, "Update", Some("Enter")).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(4.0);
+                cancel = secondary_button(ui, "Cancel", Some("Esc")).clicked();
+            });
+        });
+        if cancel || modal.should_close() {
+            self.confirm_update = false;
+        } else if update {
+            self.confirm_update = false;
+            match crate::update::start_update() {
+                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.status = Some((format!("Could not start the update: {e}"), true)),
+            }
+        }
     }
 
     fn unlock_screen(&mut self, ui: &mut egui::Ui) {
@@ -565,35 +596,39 @@ impl eframe::App for App {
                     ui.label(RichText::new(format!("{} connection{}", self.shown, if self.shown == 1 { "" } else { "s" })).size(12.0).color(t.muted));
                 }
                 if let Some(version) = &self.update {
-                    let text = format!("Version {version} is available: close the app and run {}", crate::update::UPDATE_COMMAND);
-                    let label = egui::Label::new(RichText::new(text).size(12.0).color(t.secondary)).sense(egui::Sense::click());
-                    if ui.add(label).on_hover_text("Click to copy the command").clicked() {
-                        ui.ctx().copy_text(crate::update::UPDATE_COMMAND.to_string());
+                    ui.add_space(8.0);
+                    if chip(ui, &format!("Update to {version}")).on_hover_text("Installs the new version and reopens the app").clicked() {
+                        self.confirm_update = true;
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match (&self.status, self.working) {
-                    (_, true) => {
-                        ui.label(RichText::new("Working…").size(12.0).color(t.secondary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.0).color(t.muted));
+                    ui.add_space(12.0);
+                    match (&self.status, self.working) {
+                        (_, true) => {
+                            ui.label(RichText::new("Working…").size(12.0).color(t.secondary));
+                        }
+                        (Some((msg, true)), _) => {
+                            ui.label(RichText::new(msg).size(12.0).color(error_color));
+                        }
+                        (Some((msg, false)), _) => {
+                            ui.label(RichText::new(msg).size(12.0).color(t.secondary));
+                        }
+                        _ if in_list => {
+                            // Added right to left: reads "Enter connect · F5 refresh".
+                            let hint = |ui: &mut egui::Ui, s: &str| ui.label(RichText::new(s).size(12.0).color(t.muted));
+                            hint(ui, "refresh");
+                            keycap(ui, "F5", t.muted, t.control);
+                            hint(ui, "·");
+                            hint(ui, "connect");
+                            keycap(ui, "Enter", t.muted, t.control);
+                        }
+                        _ => {}
                     }
-                    (Some((msg, true)), _) => {
-                        ui.label(RichText::new(msg).size(12.0).color(error_color));
-                    }
-                    (Some((msg, false)), _) => {
-                        ui.label(RichText::new(msg).size(12.0).color(t.secondary));
-                    }
-                    _ if in_list => {
-                        // Added right to left: reads "Enter connect · F5 refresh".
-                        let hint = |ui: &mut egui::Ui, s: &str| ui.label(RichText::new(s).size(12.0).color(t.muted));
-                        hint(ui, "refresh");
-                        keycap(ui, "F5", t.muted, t.control);
-                        hint(ui, "·");
-                        hint(ui, "connect");
-                        keycap(ui, "Enter", t.muted, t.control);
-                    }
-                    _ => {}
                 });
             });
         });
+        self.update_dialog(ui);
         if in_list {
             self.list(ui);
             return;

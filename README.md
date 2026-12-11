@@ -22,7 +22,9 @@ Start it with `rdp-launcher` from any terminal. The exe is not code-signed, so t
 
 ## Updates
 
-At start-up the app checks Nexus for a newer version. When there is one, the status bar at the bottom says so; click the message to copy the update command. Close the app, then run:
+At start-up the app asks npm for the latest version on Nexus (with the credentials npm already has). When there is a newer one, the status bar at the bottom says so: click **Update** and confirm. The app closes, installs the update with npm and opens again; npm's output is saved in `%APPDATA%\rdp-launcher\update.log`. Sessions already open stay open.
+
+To update by hand, close the app and run:
 
 ```
 npm update -g @utility/rdp-launcher

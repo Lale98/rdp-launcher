@@ -398,6 +398,7 @@ impl App {
                 let free = !self.working
                     && self.confirm_delete.is_none()
                     && self.folder_dialog.is_none()
+                    && !self.confirm_update
                     && !egui::Popup::is_any_open(&ctx)
                     && ctx.memory(|m| m.focused()).is_none_or(|f| f == search_id);
                 if free {
