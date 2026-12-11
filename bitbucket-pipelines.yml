@@ -1,9 +1,10 @@
 # Bitbucket Pipelines: on a tag like v0.1.0 (any branch), cross-compiles the Windows exe on Linux
-# (x86_64-pc-windows-gnu, MinGW-w64) and uploads it to the repository's Downloads page.
+# (x86_64-pc-windows-gnu, MinGW-w64) and publishes it to Nexus as the npm package @utility/rdp-launcher
+# (repository npm-hosted). Install it with: npm i -g @utility/rdp-launcher
 # Tests run in the GitHub workflow: they need Windows APIs, so they are not run here.
 #
-# Needs one secured repository variable, BB_ACCESS_TOKEN: a repository access token with
-# the "Repositories: Write" scope (Repository settings > Security > Access tokens).
+# Needs two secured repository variables: NEXUS_USER and NEXUS_PASSWORD, a Nexus user that can
+# publish to npm-hosted. npm refuses to publish a version twice, so every publish needs a new version.
 
 image: rust:1
 
@@ -11,8 +12,8 @@ definitions:
   caches:
     cargo-registry: /usr/local/cargo/registry
   steps:
-    - step: &publish
-        name: Build and publish the Windows exe
+    - step: &build
+        name: Build the Windows exe
         size: 2x # the release build needs more than the default 4 GB of memory
         caches:
           - cargo-registry
@@ -30,25 +31,31 @@ definitions:
             else
               VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
             fi
-          - RELEASE="v$VERSION"
+          - echo "$VERSION" > version.txt
           - export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
           - export RUSTFLAGS="-C target-feature=+crt-static" # no MinGW runtime DLLs next to the exe
           - cargo build --release --locked --target x86_64-pc-windows-gnu
-          - FILE="rdp-launcher-$RELEASE-windows-x64.exe"
-          - cp target/x86_64-pc-windows-gnu/release/rdp-launcher.exe "$FILE"
-          - >
-            curl --silent --show-error --fail-with-body
-            -H "Authorization: Bearer $BB_ACCESS_TOKEN"
-            -F "files=@$FILE"
-            "https://api.bitbucket.org/2.0/repositories/$BITBUCKET_REPO_FULL_NAME/downloads"
+          - cp target/x86_64-pc-windows-gnu/release/rdp-launcher.exe npm/rdp-launcher.exe
         artifacts:
-          - rdp-launcher-*.exe
+          - version.txt
+          - npm/rdp-launcher.exe
+    - step: &publish
+        name: Publish to Nexus (npm-hosted)
+        image: node:lts
+        script:
+          - cd npm
+          - npm version "$(cat ../version.txt)" --no-git-tag-version --allow-same-version
+          - REGISTRY="https://nexus.tapmylife.com/repository/npm-hosted/"
+          - echo "${REGISTRY#https:}:_auth=$(printf '%s:%s' "$NEXUS_USER" "$NEXUS_PASSWORD" | base64 -w0)" > .npmrc
+          - npm publish --registry "$REGISTRY"
 
 pipelines:
   tags:
     'v*':
+      - step: *build
       - step: *publish
   custom:
     # Run by hand from Pipelines > Run pipeline, on any branch: publishes the version in Cargo.toml.
-    publish-windows-exe:
+    publish-npm:
+      - step: *build
       - step: *publish

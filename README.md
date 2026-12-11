@@ -10,7 +10,7 @@ The exe is not code-signed, so the first time you run it Windows SmartScreen sho
 
 To publish a release, push a tag `vX.Y.Z` on any commit (`git tag v0.2.0`, `git push origin v0.2.0`). The tag is the version: the release workflow writes it into `Cargo.toml` before building, so there is no version bump to commit.
 
-A Bitbucket mirror can publish the same tag too: `bitbucket-pipelines.yml` cross-compiles the exe on Linux (MinGW-w64) and uploads it to the repository's Downloads page. It needs a secured repository variable `BB_ACCESS_TOKEN`, a repository access token with the "Repositories: Write" scope.
+A Bitbucket mirror can publish the same tag too: `bitbucket-pipelines.yml` cross-compiles the exe on Linux (MinGW-w64) and publishes it to Nexus as the npm package `@utility/rdp-launcher` (repository `npm-hosted`). It needs two secured repository variables, `NEXUS_USER` and `NEXUS_PASSWORD`, for a Nexus user that can publish there.
 
 ## Build
 

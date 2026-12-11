@@ -1,0 +1,22 @@
+{
+  "name": "@utility/rdp-launcher",
+  "version": "0.1.0",
+  "description": "Windows app that keeps your Remote Desktop connections in one list and starts mstsc with the saved credentials.",
+  "license": "MIT OR Apache-2.0",
+  "bin": {
+    "rdp-launcher": "bin/rdp-launcher.js"
+  },
+  "files": [
+    "bin",
+    "rdp-launcher.exe"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "publishConfig": {
+    "registry": "https://nexus.tapmylife.com/repository/npm-hosted/"
+  }
+}
