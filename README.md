@@ -10,6 +10,8 @@ The exe is not code-signed, so the first time you run it Windows SmartScreen sho
 
 To publish a release, set `version` in `Cargo.toml`, merge it, then push a matching tag (`git tag v0.1.0`, `git push origin v0.1.0`). The release workflow builds the exe and attaches it.
 
+A Bitbucket mirror can publish the same tag too: `bitbucket-pipelines.yml` cross-compiles the exe on Linux (MinGW-w64) and uploads it to the repository's Downloads page. It needs a secured repository variable `BB_ACCESS_TOKEN`, a repository access token with the "Repositories: Write" scope.
+
 ## Build
 
 Requires Windows 10/11 and a recent Rust toolchain.

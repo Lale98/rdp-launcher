@@ -1,0 +1,39 @@
+# Bitbucket Pipelines: on a tag like v0.1.0, cross-compiles the Windows exe on Linux
+# (x86_64-pc-windows-gnu, MinGW-w64) and uploads it to the repository's Downloads page.
+# Tests run in the GitHub workflow: they need Windows APIs, so they are not run here.
+#
+# Needs one secured repository variable, BB_ACCESS_TOKEN: a repository access token with
+# the "Repositories: Write" scope (Repository settings > Security > Access tokens).
+
+image: rust:1
+
+definitions:
+  caches:
+    cargo-registry: /usr/local/cargo/registry
+
+pipelines:
+  tags:
+    'v*':
+      - step:
+          name: Build and publish the Windows exe
+          size: 2x # the release build needs more than the default 4 GB of memory
+          caches:
+            - cargo-registry
+          script:
+            - apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 cmake nasm
+            - rustup target add x86_64-pc-windows-gnu
+            # The tag must match the version in Cargo.toml.
+            - VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+            - '[ "v$VERSION" = "$BITBUCKET_TAG" ] || { echo "Tag $BITBUCKET_TAG does not match Cargo.toml version $VERSION"; exit 1; }'
+            - export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+            - export RUSTFLAGS="-C target-feature=+crt-static" # no MinGW runtime DLLs next to the exe
+            - cargo build --release --locked --target x86_64-pc-windows-gnu
+            - FILE="rdp-launcher-$BITBUCKET_TAG-windows-x64.exe"
+            - cp target/x86_64-pc-windows-gnu/release/rdp-launcher.exe "$FILE"
+            - >
+              curl --silent --show-error --fail-with-body
+              -H "Authorization: Bearer $BB_ACCESS_TOKEN"
+              -F "files=@$FILE"
+              "https://api.bitbucket.org/2.0/repositories/$BITBUCKET_REPO_FULL_NAME/downloads"
+          artifacts:
+            - rdp-launcher-*.exe
