@@ -2,25 +2,33 @@
 
 A small Windows app that keeps your Remote Desktop connections in one searchable list and starts `mstsc` with the saved credentials, without a password prompt. Connections can be stored locally and, optionally, read from a [Passbolt](https://www.passbolt.com/) server.
 
-## Download
+## Installation
 
-Get `rdp-launcher-vX.Y.Z-windows-x64.exe` from the [Releases](../../releases) page. It is a single file with no installer, for Windows 10/11.
+The app is published on Nexus as the npm package `@utility/rdp-launcher`, for Windows 10/11 x64. It needs [Node.js](https://nodejs.org/) (for npm).
 
-The exe is not code-signed, so the first time you run it Windows SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**. If you prefer, build it yourself from source (below).
-
-To publish a release, push a tag `vX.Y.Z` on any commit (`git tag v0.2.0`, `git push origin v0.2.0`). The tag is the version: the release workflow writes it into `Cargo.toml` before building, so there is no version bump to commit.
-
-A Bitbucket mirror can publish the same tag too: `bitbucket-pipelines.yml` cross-compiles the exe on Linux (MinGW-w64) and publishes it to Nexus as the npm package `@utility/rdp-launcher` (repository `npm-hosted`). It needs two secured repository variables, `NEXUS_USER` and `NEXUS_PASSWORD`, for a Nexus user that can publish there.
-
-## Build
-
-Requires Windows 10/11 and a recent Rust toolchain.
+Tell npm where the `@utility` packages live (once per PC):
 
 ```
-cargo build --release
+npm config set @utility:registry https://nexus.tapmylife.com/repository/npm-hosted/
 ```
 
-The executable is `target\release\rdp-launcher.exe`.
+If Nexus asks for credentials, sign in first with `npm login --registry https://nexus.tapmylife.com/repository/npm-hosted/`. Then install it:
+
+```
+npm install -g @utility/rdp-launcher
+```
+
+Start it with `rdp-launcher` from any terminal. The exe is not code-signed, so the first time you run it Windows SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+## Updates
+
+At start-up the app checks Nexus for a newer version. When there is one, the status bar at the bottom says so; click the message to copy the update command. Close the app, then run:
+
+```
+npm update -g @utility/rdp-launcher
+```
+
+To remove the app: `npm uninstall -g @utility/rdp-launcher` (your connections stay in `%APPDATA%\rdp-launcher`, see **Starting over**).
 
 ## First start
 
