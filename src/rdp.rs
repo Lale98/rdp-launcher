@@ -1,6 +1,12 @@
+use std::process::Child;
 use std::time::Duration;
 
 use chacha20poly1305::aead::Generate;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE,
+};
+use windows::core::BOOL;
 
 use crate::vault;
 use crate::R;
@@ -60,21 +66,59 @@ fn encode_utf16_bom(s: &str) -> Vec<u8> {
 
 /// Writes a temporary `.rdp` file, starts mstsc on it and deletes the file after 10 seconds.
 /// The file only holds a DPAPI blob of the password, never the clear text.
-pub fn launch(address: &str, username: &str, password: Option<&str>, options: &[String]) -> R<()> {
+pub fn launch(address: &str, username: &str, password: Option<&str>, options: &[String]) -> R<Child> {
     validate_fields(address, username)?;
     let blob = password.map(vault::rdp_password_blob).transpose()?;
     let id: String = <[u8; 8]>::try_generate()?.iter().map(|b| format!("{b:02x}")).collect();
     let path = std::env::temp_dir().join(format!("rdp-launcher-{id}.rdp"));
     std::fs::write(&path, encode_utf16_bom(&build_rdp_file(address, username, blob.as_deref(), options)))?;
-    if let Err(e) = std::process::Command::new("mstsc").arg(&path).spawn() {
-        let _ = std::fs::remove_file(&path);
-        return Err(e.into());
-    }
+    let child = match std::process::Command::new("mstsc").arg(&path).spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
+    };
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
         let _ = std::fs::remove_file(&path);
     });
-    Ok(())
+    Ok(child)
+}
+
+/// Visible top-level windows of the process `pid`.
+fn windows_of(pid: u32) -> Vec<HWND> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` is the `(u32, Vec<HWND>)` below, alive for the whole `EnumWindows` call.
+        let (pid, found) = unsafe { &mut *(lparam.0 as *mut (u32, Vec<HWND>)) };
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        if owner == *pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            found.push(hwnd);
+        }
+        BOOL(1)
+    }
+    let mut data = (pid, Vec::new());
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut data as *mut _ as isize)) };
+    data.1
+}
+
+/// Restores and brings to the front the mstsc window of `pid`; false when it has no visible window yet.
+pub fn focus(pid: u32) -> bool {
+    let Some(&hwnd) = windows_of(pid).first() else { return false };
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
+/// Asks the mstsc windows of `pid` to close, as the window's X button does (mstsc may ask to confirm).
+pub fn close(pid: u32) {
+    for hwnd in windows_of(pid) {
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 #[cfg(test)]
@@ -114,6 +158,23 @@ mod tests {
         assert_eq!(validate_fields("ho st", "alice"), Err("Invalid address"));
         assert_eq!(validate_fields("host", "al\nice"), Err("Invalid username"));
         assert_eq!(validate_fields("host:3390", "DOM\\alice smith"), Ok(()));
+    }
+
+    /// Opens a real mstsc window for a few seconds.
+    #[test]
+    #[ignore]
+    fn focus_and_close_a_real_mstsc() {
+        let mut child = launch("rdp-launcher-test.invalid", "", None, &[]).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!windows_of(child.id()).is_empty());
+        focus(child.id());
+        close(child.id());
+        std::thread::sleep(Duration::from_secs(3));
+        close(child.id()); // a "cannot connect" dialog may have taken the first close
+        std::thread::sleep(Duration::from_secs(2));
+        let exited = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        assert!(exited);
     }
 
     #[test]

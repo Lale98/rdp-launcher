@@ -41,6 +41,7 @@ pub const ARROW_UP: char = '\u{e04a}';
 pub const ARROW_DOWN: char = '\u{e042}';
 pub const FOLDER_INPUT: char = '\u{e334}';
 pub const LOG_IN: char = '\u{e10d}';
+pub const LOG_OUT: char = '\u{e10e}';
 
 /// Color tokens of one theme (see the UI polish brief).
 pub struct Tok {

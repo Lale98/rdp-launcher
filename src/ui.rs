@@ -3,6 +3,7 @@
 mod list;
 pub mod theme;
 
+use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,8 @@ pub struct App {
     focus_field: bool,
     conns: Vec<Connection>,
     folders: Vec<String>,
+    /// Keys of the connections with an mstsc session open.
+    open: HashSet<String>,
     passbolt_url: Option<String>,
     /// (master password needed, Passbolt passphrase needed)
     unlock: (bool, bool),
@@ -127,6 +130,7 @@ impl App {
             focus_field: false,
             conns: vec![],
             folders: vec![],
+            open: HashSet::new(),
             passbolt_url: None,
             unlock: (false, false),
             status: None,
@@ -190,7 +194,8 @@ impl App {
 
     fn on_event(&mut self, event: Event) {
         // `PassboltUrl` always comes before the rest of its command's events: the command is not done yet.
-        if !matches!(event, Event::PassboltUrl(_)) {
+        // `Sessions` also arrives on its own when mstsc exits, in the middle of other commands.
+        if !matches!(event, Event::PassboltUrl(_) | Event::Sessions(_)) {
             self.working = false;
         }
         match event {
@@ -250,6 +255,7 @@ impl App {
                     self.notes = Some((key, text)); // a late answer for another row is dropped
                 }
             }
+            Event::Sessions(keys) => self.open = keys,
             Event::Status(s) => self.status = Some((s, false)),
             Event::Error(e) => self.status = Some((e, true)),
         }

@@ -52,6 +52,7 @@ enum TreeAction {
 /// Row actions carry the connection key, so a re-sort or refresh never targets another row.
 enum RowAction {
     Connect(String),
+    Disconnect(String),
     Edit(String),
     Delete(String),
     Move(String, String),
@@ -517,6 +518,7 @@ impl App {
         let mut sort = self.sort;
         let mut selected = sel;
         let folders = &self.folders;
+        let open_keys = &self.open;
         // Start widths as shares of the space left after Source, so every column fits at the minimum window size.
         let share = (ui.available_width() - 100.0 - ui.spacing().item_spacing.x * 4.0).max(300.0);
         let parts: &[f32] = if show_folder { &[0.34, 0.24, 0.18, 0.24] } else { &[0.44, 0.32, 0.24] };
@@ -552,9 +554,13 @@ impl App {
                 body.rows(ROW_HEIGHT, rows.len(), |mut row| {
                     let i = row.index();
                     let c = &rows[i];
+                    let open = open_keys.contains(&c.key());
                     row.set_selected(i == selected);
                     row.col(|ui| {
                         plain(ui);
+                        if open {
+                            ui.label(icon(MONITOR, 14.0, t.success)).on_hover_text("Session open");
+                        }
                         ui.add(egui::Label::new(semi(&c.name).color(t.primary)).truncate());
                     });
                     row.col(|ui| {
@@ -593,8 +599,12 @@ impl App {
                     }
                     resp.context_menu(|ui| {
                         let item = |cp: char, label: &'static str| Button::new((icon(cp, 14.0, t.muted), label));
-                        if ui.add(item(LOG_IN, "Connect")).clicked() {
+                        if ui.add(item(LOG_IN, if open { "Switch to session" } else { "Connect" })).clicked() {
                             *action = Some(RowAction::Connect(c.key()));
+                            ui.close();
+                        }
+                        if open && ui.add(item(LOG_OUT, "Disconnect")).clicked() {
+                            *action = Some(RowAction::Disconnect(c.key()));
                             ui.close();
                         }
                         let local = c.source == Source::Local;
@@ -661,6 +671,7 @@ impl App {
                     self.focus_field = true;
                 }
             }
+            RowAction::Disconnect(key) => self.send(Cmd::Disconnect { key }),
             RowAction::Edit(key) => {
                 if let Some(c) = find(&key) {
                     self.open_editor(Some(c));

@@ -2,10 +2,12 @@
 // The UI talks to it with `Cmd` and listens to `Event`. Never put secrets in an `Event` or in an error;
 // the one exception is `Event::Notes`, sent only when the user asks to see a resource's notes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::process::Child;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pgp::composed::SignedSecretKey;
@@ -16,7 +18,7 @@ use crate::connection::{key, Connection, Source};
 use crate::data_dir;
 use crate::local::{in_folder, Cipher, Library, LocalStore};
 use crate::passbolt::{check_passphrase, read_key, PbError, PbResult, Session};
-use crate::rdp::launch;
+use crate::rdp::{self, launch};
 use crate::vault::{delete_secret, load_secret, save_secret, MasterKey};
 use crate::R;
 
@@ -26,7 +28,10 @@ pub enum Cmd {
     Unlock { master_password: Option<String>, passbolt_passphrase: Option<String> },
     Mfa { code: String },
     Refresh,
+    /// Starts mstsc, or brings the connection's open session to the front.
     Connect { id: String, source: Source },
+    /// Closes the mstsc session started for the connection `key`.
+    Disconnect { key: String },
     /// The encrypted notes of a Passbolt resource.
     Notes { id: String },
     AddLocal { name: String, address: String, username: String, password: String, folder: String },
@@ -52,6 +57,8 @@ pub enum Event {
     PassboltUrl(Option<String>),
     /// Decrypted notes for the connection `key`; empty when there are none.
     Notes { key: String, text: String },
+    /// Keys of the connections with an mstsc session started by this app and still running.
+    Sessions(HashSet<String>),
     Status(String),
     Error(String),
 }
@@ -114,7 +121,7 @@ pub fn spawn() -> (Sender<Cmd>, Receiver<Event>) {
     let (cmd_tx, cmd_rx) = channel();
     let (event_tx, event_rx) = channel();
     std::thread::spawn(move || {
-        let mut worker = Worker { tx: event_tx, config: None, store: None, key: None, session: None, passphrase: None, passbolt_conns: vec![] };
+        let mut worker = Worker { tx: event_tx, config: None, store: None, key: None, session: None, passphrase: None, passbolt_conns: vec![], sessions: Arc::default() };
         // A panic would leave the UI waiting forever: turn it into an error and keep going.
         if catch_unwind(AssertUnwindSafe(|| worker.start())).is_err() {
             worker.emit(Event::Error("Internal error".into()));
@@ -136,6 +143,12 @@ struct Worker {
     session: Option<Session>,
     passphrase: Option<Password>,
     passbolt_conns: Vec<Connection>,
+    /// Connection key -> mstsc process id; a waiting thread per session removes it when mstsc exits.
+    sessions: Arc<Mutex<HashMap<String, u32>>>,
+}
+
+fn open_keys(sessions: &HashMap<String, u32>) -> Event {
+    Event::Sessions(sessions.keys().cloned().collect())
 }
 
 impl Worker {
@@ -214,6 +227,16 @@ impl Worker {
             Cmd::Mfa { code } => self.mfa(&code),
             Cmd::Refresh => self.refresh(),
             Cmd::Connect { id, source } => self.connect(&id, source),
+            Cmd::Disconnect { key } => {
+                match self.session_pid(&key) {
+                    Some(pid) => {
+                        rdp::close(pid);
+                        self.emit(Event::Status("Closing the session".into()));
+                    }
+                    None => self.emit(Event::Status("The session is already closed".into())),
+                }
+                Ok(())
+            }
             Cmd::Notes { id } => self.notes(&id),
             Cmd::AddLocal { name, address, username, password, folder } => {
                 self.store().and_then(|s| s.add(&name, &address, &username, &password, &folder).map_err(fail)).and_then(|_| self.saved())
@@ -417,7 +440,30 @@ impl Worker {
         result
     }
 
+    fn session_pid(&self, key: &str) -> Option<u32> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get(key).copied()
+    }
+
+    /// Remembers the session and waits for mstsc on its own thread to report when it closes.
+    fn track(&self, key: String, mut child: Child) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions.insert(key.clone(), child.id());
+        self.emit(open_keys(&sessions));
+        let (sessions, tx) = (self.sessions.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            let mut sessions = sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            sessions.remove(&key);
+            let _ = tx.send(open_keys(&sessions));
+        });
+    }
+
     fn connect(&mut self, id: &str, source: Source) -> Res {
+        if let Some(pid) = self.session_pid(&key(source, id)) {
+            let msg = if rdp::focus(pid) { "Switched to the open session" } else { "The session is still starting" };
+            self.emit(Event::Status(msg.into()));
+            return Ok(());
+        }
         let options = self.config.as_ref().map(|c| c.rdp_options.clone()).ok_or_else(|| fail("Not set up"))?;
         let (conn, password) = match source {
             Source::Local => {
@@ -431,7 +477,8 @@ impl Worker {
                 (conn, session.password(id, pw)?)
             }
         };
-        launch(&conn.address, &conn.username, password.as_deref(), &options).map_err(fail)?;
+        let child = launch(&conn.address, &conn.username, password.as_deref(), &options).map_err(fail)?;
+        self.track(conn.key(), child);
         if let Some(store) = &self.store {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let _ = store.touch(&conn.key(), now); // the launch worked: a failed "recent" write is not worth an error
