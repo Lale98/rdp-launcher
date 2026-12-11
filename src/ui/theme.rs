@@ -1,5 +1,6 @@
-// Fonts (Inter, Lucide icons), the graphite light/dark tokens and the small shared widgets (keycap, primary button).
-// The theme itself follows Windows (`ThemePreference::System`).
+// Fonts (Inter, Lucide icons), the TapMyLife light/dark tokens and the small shared widgets (keycap, primary button).
+// The theme follows Windows unless Settings picks light or dark (`apply`).
+use crate::config::ThemeChoice;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Theme, Ui, Vec2,
 };
@@ -24,7 +25,6 @@ pub fn icon(cp: char, size: f32, color: Color32) -> RichText {
 
 // Lucide codepoints.
 pub const SEARCH: char = '\u{e151}';
-pub const PLUS: char = '\u{e13d}';
 pub const REFRESH: char = '\u{e145}';
 pub const SETTINGS: char = '\u{e154}';
 pub const CLOCK: char = '\u{e087}';
@@ -58,6 +58,11 @@ pub struct Tok {
     pub btn_label: Color32,
     pub accent: Color32,
     pub error: Color32,
+    /// TapMyLife orange: only the selected sidebar row.
+    pub brand: Color32,
+    pub brand_subtle: Color32,
+    /// The "Local" source dot.
+    pub success: Color32,
     /// Keycap colors on the primary button fill.
     pub kc_btn_fg: Color32,
     pub kc_btn_border: Color32,
@@ -67,49 +72,66 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+// Derived from the light slate scale: the design system has no dark theme.
 static DARK: Tok = Tok {
-    side: rgb(0x111111),
-    canvas: rgb(0x161616),
-    raised: rgb(0x1e1e1e),
-    active: rgb(0x262626),
-    hover: rgb(0x1c1c1c),
-    hairline: rgb(0x262626),
-    control: rgb(0x3a3a3a),
-    primary: rgb(0xededed),
-    secondary: rgb(0xb4b4b4),
-    muted: rgb(0x8f8f8f),
-    btn: rgb(0xededed),
-    btn_label: rgb(0x111111),
-    accent: rgb(0x3fa58a),
+    side: rgb(0x0f1522),
+    canvas: rgb(0x141b2a),
+    raised: rgb(0x1b2436),
+    active: rgb(0x243049),
+    hover: rgb(0x18202f),
+    hairline: rgb(0x243049),
+    control: rgb(0x34425e),
+    primary: rgb(0xe6eaf0),
+    secondary: rgb(0xaab4c3),
+    muted: rgb(0x8c97a8),
+    btn: rgb(0xcfd6e2),
+    btn_label: rgb(0x162033),
+    accent: rgb(0x8fa0bf),
     error: rgb(0xf87171),
-    kc_btn_fg: rgb(0x404040),
-    kc_btn_border: rgb(0xb4b4b4),
+    brand: rgb(0xf7941e),
+    brand_subtle: rgb(0x2a2216),
+    success: rgb(0x4fb37f),
+    kc_btn_fg: rgb(0x4b5565),
+    kc_btn_border: rgb(0x7b8798),
 };
 
+// The --ds-* tokens of tap-suite-frontend (suite-lib/assets/styles/suite-main.scss). Muted is text-tertiary:
+// text-muted (#7b8798) is 3.6:1 on white, too low for 11-12 px labels.
 static LIGHT: Tok = Tok {
-    side: rgb(0xf4f4f5),
-    canvas: rgb(0xffffff),
-    raised: rgb(0xf4f4f5),
-    active: rgb(0xe8e8ea),
-    hover: rgb(0xf7f7f8),
-    hairline: rgb(0xececee),
-    control: rgb(0xd4d4d8),
-    primary: rgb(0x18181b),
-    secondary: rgb(0x52525b),
-    muted: rgb(0x6b6b73),
-    btn: rgb(0x18181b),
-    btn_label: rgb(0xffffff),
-    accent: rgb(0x237a63),
-    error: rgb(0xb91c1c),
-    kc_btn_fg: rgb(0xc4c4cc),
-    kc_btn_border: rgb(0x52525b),
+    side: rgb(0xf8f9fb),         // bg-subtle
+    canvas: rgb(0xffffff),       // bg-surface
+    raised: rgb(0xf5f6f8),       // bg-neutral
+    active: rgb(0xeef1f4),       // bg-muted
+    hover: rgb(0xf8f9fb),        // bg-subtle
+    hairline: rgb(0xdde3ea),     // border-default
+    control: rgb(0xccd4e0),      // bg-divider
+    primary: rgb(0x162033),      // text-primary
+    secondary: rgb(0x4b5565),    // text-secondary
+    muted: rgb(0x4a5466),        // text-tertiary
+    btn: rgb(0x4e5c78),          // bg-secondary-default
+    btn_label: rgb(0xffffff),    // text-inverse
+    accent: rgb(0x4e5c78),       // border-focus
+    error: rgb(0xe7000b),        // icon-check-denied
+    brand: rgb(0xf7941e),        // bg-brand-default
+    brand_subtle: rgb(0xfff4e5), // bg-brand-subtle
+    success: rgb(0x2e8b57),      // icon-step-done
+    kc_btn_fg: rgb(0xdde3ea),
+    kc_btn_border: rgb(0xa5b0be),
 };
+
+pub fn apply(ctx: &egui::Context, choice: ThemeChoice) {
+    ctx.set_theme(match choice {
+        ThemeChoice::System => egui::ThemePreference::System,
+        ThemeChoice::Light => egui::ThemePreference::Light,
+        ThemeChoice::Dark => egui::ThemePreference::Dark,
+    });
+}
 
 pub fn tok(ui: &Ui) -> &'static Tok {
     if ui.visuals().dark_mode { &DARK } else { &LIGHT }
 }
 
-pub fn install(ctx: &egui::Context) {
+pub fn install(ctx: &egui::Context, choice: ThemeChoice) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert("Inter-Regular".into(), FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf")).into());
     fonts.font_data.insert("Inter-SemiBold".into(), FontData::from_static(include_bytes!("../../assets/fonts/Inter-SemiBold.ttf")).into());
@@ -126,7 +148,7 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(icons(), vec!["Lucide".into()]);
     ctx.set_fonts(fonts);
 
-    ctx.set_theme(egui::ThemePreference::System);
+    apply(ctx, choice);
     tune(ctx, Theme::Light, &LIGHT);
     tune(ctx, Theme::Dark, &DARK);
 }
@@ -134,7 +156,7 @@ pub fn install(ctx: &egui::Context) {
 fn tune(ctx: &egui::Context, theme: Theme, t: &'static Tok) {
     ctx.style_mut_of(theme, |style| {
         let v = &mut style.visuals;
-        // Text selection and the keyboard focus ring: the ring is `selection.stroke` (sage). Table cells of a
+        // Text selection and the keyboard focus ring: the ring is `selection.stroke` (slate). Table cells of a
         // selected row get their text color reset in `list.rs`, so the stroke color never reaches the text.
         v.selection.bg_fill = t.control;
         v.selection.stroke = Stroke::new(1.0, t.accent);

@@ -1,5 +1,6 @@
 // Background thread: owns the in-memory secrets, the Passbolt session and the local store.
-// The UI talks to it with `Cmd` and listens to `Event`. Never put secrets in an `Event` or in an error.
+// The UI talks to it with `Cmd` and listens to `Event`. Never put secrets in an `Event` or in an error;
+// the one exception is `Event::Notes`, sent only when the user asks to see a resource's notes.
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -10,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pgp::composed::SignedSecretKey;
 use pgp::types::Password;
 
-use crate::config::{Config, PassboltConfig, Protection};
+use crate::config::{Config, PassboltConfig, Protection, ThemeChoice};
 use crate::connection::{key, Connection, Source};
 use crate::data_dir;
 use crate::local::{in_folder, Cipher, Library, LocalStore};
@@ -26,6 +27,8 @@ pub enum Cmd {
     Mfa { code: String },
     Refresh,
     Connect { id: String, source: Source },
+    /// The encrypted notes of a Passbolt resource.
+    Notes { id: String },
     AddLocal { name: String, address: String, username: String, password: String, folder: String },
     UpdateLocal { id: String, name: String, address: String, username: String, password: Option<String>, folder: String },
     DeleteLocal { id: String },
@@ -35,6 +38,7 @@ pub enum Cmd {
     MoveToFolder { id: String, source: Source, folder: String },
     ConnectPassbolt { url: String, key_path: String, passphrase: String },
     DisconnectPassbolt,
+    SetTheme(ThemeChoice),
     Lock,
 }
 
@@ -46,6 +50,8 @@ pub enum Event {
     Folders(Vec<String>),
     Connections(Vec<Connection>),
     PassboltUrl(Option<String>),
+    /// Decrypted notes for the connection `key`; empty when there are none.
+    Notes { key: String, text: String },
     Status(String),
     Error(String),
 }
@@ -57,7 +63,7 @@ fn fail<E: ToString>(e: E) -> PbError {
     PbError::Fail(e.to_string())
 }
 
-fn config_path() -> PathBuf {
+pub fn config_path() -> PathBuf {
     data_dir().join("config.toml")
 }
 
@@ -208,6 +214,7 @@ impl Worker {
             Cmd::Mfa { code } => self.mfa(&code),
             Cmd::Refresh => self.refresh(),
             Cmd::Connect { id, source } => self.connect(&id, source),
+            Cmd::Notes { id } => self.notes(&id),
             Cmd::AddLocal { name, address, username, password, folder } => {
                 self.store().and_then(|s| s.add(&name, &address, &username, &password, &folder).map_err(fail)).and_then(|_| self.saved())
             }
@@ -226,6 +233,7 @@ impl Worker {
             }),
             Cmd::ConnectPassbolt { url, key_path, passphrase } => self.connect_passbolt(&url, &key_path, &passphrase),
             Cmd::DisconnectPassbolt => self.disconnect_passbolt(),
+            Cmd::SetTheme(theme) => self.set_theme(theme),
             Cmd::Lock => {
                 self.lock();
                 Ok(())
@@ -311,7 +319,8 @@ impl Worker {
                 return Err(fail(e));
             }
         }
-        self.send_connections(); // local connections first: an unreachable Passbolt must not delay them
+        // One listing at the end: an earlier one would take the UI off the unlock screen before Passbolt answers.
+        // The HTTP timeouts bound the wait; with DPAPI the local list was already sent at start.
         let passbolt = match passphrase {
             Some(pw) if self.passbolt_configured() && (self.passphrase.is_none() || self.session.is_none()) => self.passbolt_start(&pw),
             _ => Ok(()),
@@ -432,6 +441,13 @@ impl Worker {
         Ok(())
     }
 
+    fn notes(&mut self, id: &str) -> Res {
+        let (Some(session), Some(pw)) = (self.session.as_mut(), self.passphrase.as_ref()) else { return Err(fail("Passbolt is locked")) };
+        let text = session.notes(id, pw)?;
+        self.emit(Event::Notes { key: key(Source::Passbolt, id), text });
+        Ok(())
+    }
+
     fn connect_passbolt(&mut self, url: &str, key_path: &str, passphrase: &str) -> Res {
         let mut config = self.config.clone().ok_or_else(|| fail("Not set up"))?;
         let url = url.trim();
@@ -478,6 +494,14 @@ impl Worker {
         Ok(())
     }
 
+    fn set_theme(&mut self, theme: ThemeChoice) -> Res {
+        let mut config = self.config.clone().ok_or_else(|| fail("Not set up"))?;
+        config.theme = theme;
+        config.save(&config_path()).map_err(fail)?;
+        self.config = Some(config);
+        Ok(())
+    }
+
     /// Drops the master key (with the store) and the Passbolt passphrase; the session cookies stay.
     /// A DPAPI store holds no key, so it stays open.
     fn lock(&mut self) {
@@ -500,7 +524,7 @@ mod tests {
     use super::*;
 
     fn conn(id: &str, source: Source, name: &str) -> Connection {
-        Connection { id: id.into(), source, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: String::new(), last_used: None }
+        Connection { id: id.into(), source, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: String::new(), description: String::new(), last_used: None }
     }
 
     #[test]

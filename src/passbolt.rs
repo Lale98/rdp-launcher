@@ -73,8 +73,18 @@ pub fn to_connection(id: &str, meta: &Value) -> Option<Connection> {
         address,
         username: meta["username"].as_str().unwrap_or("").into(),
         folder: String::new(),
+        description: meta["description"].as_str().unwrap_or("").into(),
         last_used: None,
     })
+}
+
+/// The `description` of a JSON secret (v4 "password-and-description", v5 "v5-default"). A bare-string secret
+/// is the password itself and never counts as notes.
+pub fn secret_notes(plain: &str) -> String {
+    match serde_json::from_str::<Value>(plain) {
+        Ok(v) if v.is_object() => v["description"].as_str().unwrap_or_default().into(),
+        _ => String::new(),
+    }
 }
 
 /// Full path of each folder from the `/folders.json` body, walking `folder_parent_id` upwards.
@@ -294,11 +304,21 @@ impl Session {
         }
     }
 
-    /// The resource password; an empty secret gives `None`.
-    pub fn password(&mut self, id: &str, pw: &Password) -> PbResult<Option<String>> {
+    /// The decrypted secret of a resource: JSON, or the bare password for the "password-string" type.
+    fn secret(&mut self, id: &str, pw: &Password) -> PbResult<String> {
         let secret = self.get(&format!("/secrets/resource/{id}.json"), pw)?;
         let Some(data) = secret["data"].as_str() else { return fail("data field missing in the secret") };
-        let plain = decrypt(data, &self.key, pw)?;
+        decrypt(data, &self.key, pw)
+    }
+
+    /// The encrypted notes of a resource; empty when there are none.
+    pub fn notes(&mut self, id: &str, pw: &Password) -> PbResult<String> {
+        Ok(secret_notes(&self.secret(id, pw)?))
+    }
+
+    /// The resource password; an empty secret gives `None`.
+    pub fn password(&mut self, id: &str, pw: &Password) -> PbResult<Option<String>> {
+        let plain = self.secret(id, pw)?;
         let password = match serde_json::from_str::<Value>(&plain) {
             Ok(v) if v.get("password").is_some() => v["password"].as_str().unwrap_or_default().to_string(),
             _ => plain, // "password-string" type: the secret is the password itself
@@ -323,12 +343,20 @@ mod tests {
     }
 
     #[test]
+    fn secret_notes_only_from_json_objects() {
+        assert_eq!(secret_notes(r#"{"password":"p","description":"VPN first"}"#), "VPN first");
+        assert_eq!(secret_notes(r#"{"object_type":"PASSBOLT_SECRET_DATA","password":"p","description":null}"#), "");
+        assert_eq!(secret_notes("plain-password"), "");
+        assert_eq!(secret_notes("12345"), ""); // a numeric password parses as JSON, still not notes
+    }
+
+    #[test]
     fn to_connection_v4_and_v5_shapes() {
         let v4 = json!({"name": "Server A", "username": "alice", "uri": "rdp://10.0.0.3"});
-        assert_eq!(to_connection("1", &v4), Some(Connection { id: "1".into(), source: Source::Passbolt, name: "Server A".into(), address: "10.0.0.3".into(), username: "alice".into(), folder: String::new(), last_used: None }));
-        let v5 = json!({"name": "SQL", "uris": ["https://x.example.com", "RDP://sql:3390"]});
+        assert_eq!(to_connection("1", &v4), Some(Connection { id: "1".into(), source: Source::Passbolt, name: "Server A".into(), address: "10.0.0.3".into(), username: "alice".into(), folder: String::new(), description: String::new(), last_used: None }));
+        let v5 = json!({"name": "SQL", "uris": ["https://x.example.com", "RDP://sql:3390"], "description": "VPN first"});
         let c = to_connection("2", &v5).unwrap();
-        assert_eq!((c.address.as_str(), c.username.as_str()), ("sql:3390", ""));
+        assert_eq!((c.address.as_str(), c.username.as_str(), c.description.as_str()), ("sql:3390", "", "VPN first"));
         assert_eq!(to_connection("3", &json!({"name": "Web", "uri": "https://web.example.com"})), None);
     }
 

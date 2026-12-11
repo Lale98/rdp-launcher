@@ -133,11 +133,12 @@ fn nav_row(ui: &mut Ui, n: Nav) -> (Response, bool) {
     let hot = resp.hovered() || resp.dnd_hover_payload::<String>().is_some();
     let p = ui.painter();
     if n.selected {
-        p.rect_filled(rect, 6, t.active);
+        p.rect_filled(rect, 6, t.brand_subtle);
+        p.vline(rect.left() + 1.0, rect.top() + 6.0..=rect.bottom() - 6.0, Stroke::new(2.0, t.brand));
     } else if hot {
         p.rect_filled(rect, 6, t.raised);
     }
-    let icon_color = if n.selected { t.secondary } else { t.muted };
+    let icon_color = if n.selected { t.brand } else { t.muted };
     let label_color = if n.selected || hot { t.primary } else { t.secondary };
     if let Some(state) = n.chevron {
         if let Some(open) = state {
@@ -247,7 +248,6 @@ impl App {
         let ctx = ui.ctx().clone();
         let enabled = !self.working;
         let search_id = Id::unique("search");
-        let mut go_add = false;
         let mut go_refresh = false;
         let mut go_settings = false;
 
@@ -333,16 +333,13 @@ impl App {
                     ui.painter().text(pos2(r.rect.left() + 17.0, r.rect.center().y), Align2::CENTER_CENTER, SEARCH.to_string(), FontId::new(14.0, icons()), t.muted);
                     let mut key_ui = ui.new_child(UiBuilder::new().max_rect(r.rect.shrink2(Vec2::new(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
                     keycap(&mut key_ui, "Ctrl F", t.secondary, t.control);
+                    // Local connections are secondary: no button here, only Ctrl+N and Settings.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        go_add = primary_button(ui, Some(PLUS), "New connection", Some("Ctrl N")).clicked();
                         go_refresh = icon_button(ui, REFRESH, 32.0, 16.0).on_hover_text("Refresh (F5)").clicked();
                     });
                 });
             });
         });
-        if go_add {
-            self.open_editor(None);
-        }
         if go_refresh {
             self.send(Cmd::Refresh);
         }
@@ -351,6 +348,17 @@ impl App {
         self.shown = rows.len();
         let mut sel = rows.iter().position(|c| Some(c.key()) == self.selected_key).unwrap_or(0);
         self.selected_key = rows.get(sel).map(Connection::key);
+
+        // Declared before the table, so it shows last frame's selection: a change repaints at the end.
+        let detail_key = self.selected_key.clone();
+        if let Some(c) = rows.get(sel) {
+            egui::Panel::right("details")
+                .resizable(true)
+                .default_size(240.0)
+                .size_range(200.0..=400.0)
+                .frame(Frame::new().fill(t.side).inner_margin(Margin::same(16)))
+                .show(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.details(ui, c)));
+        }
 
         let mut row_action: Option<RowAction> = None;
         egui::CentralPanel::default().frame(Frame::new().fill(t.canvas).inner_margin(Margin::symmetric(20, 0))).show(ui, |ui| {
@@ -361,7 +369,7 @@ impl App {
                     bar(ui, true, |ui| {
                         ui.label(icon(LOCK, 16.0, t.muted));
                         ui.label(RichText::new("Passbolt is locked").color(t.secondary));
-                        let r = ui.add(text_edit(&mut self.unlock_passphrase).password(true).hint_text("Passbolt passphrase").desired_width(260.0));
+                        let r = ui.add(text_edit(&mut self.unlock_passphrase).password(true).hint_text("Passbolt passphrase").desired_width((ui.available_width() - 90.0).clamp(120.0, 260.0)));
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         enter_consumed = enter;
                         if (ui.button("Unlock").clicked() || enter) && !self.unlock_passphrase.is_empty() {
@@ -414,8 +422,12 @@ impl App {
 
                 if rows.is_empty() {
                     let none_yet = self.conns.is_empty();
-                    let text = if none_yet {
-                        "No connections yet. Add one, or connect Passbolt in Settings."
+                    let text = if none_yet && self.passbolt_url.is_none() {
+                        "No connections yet. Connect Passbolt to load them."
+                    } else if none_yet && self.unlock.1 {
+                        "Unlock Passbolt to load your connections."
+                    } else if none_yet {
+                        "No RDP connections in Passbolt yet."
                     } else if !self.search.trim().is_empty() {
                         "No matches."
                     } else if matches!(self.view, View::Folder(_)) {
@@ -423,14 +435,15 @@ impl App {
                     } else {
                         "No recent connections yet."
                     };
-                    let below = if none_yet { 80.0 } else { 20.0 };
+                    let offer_settings = none_yet && self.passbolt_url.is_none();
+                    let below = if offer_settings { 80.0 } else { 20.0 };
                     ui.add_space(((ui.available_height() - below) * 0.4).max(8.0)); // a little above the middle
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new(text).color(t.secondary));
-                        if none_yet {
+                        if offer_settings {
                             ui.add_space(8.0);
-                            if ui.button("New connection").clicked() { // the top bar keeps the one primary
-                                self.open_editor(None);
+                            if primary_button(ui, None, "Connect Passbolt", None).clicked() {
+                                go_settings = true;
                             }
                         }
                     });
@@ -450,6 +463,48 @@ impl App {
             self.go(super::Screen::Settings);
             ctx.request_repaint();
         }
+        if self.selected_key != detail_key {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The right panel: the selected connection's fields, the Passbolt description and, on request, its notes.
+    fn details(&mut self, ui: &mut Ui, c: &Connection) {
+        let t = tok(ui);
+        if self.notes.as_ref().is_some_and(|(k, _)| *k != c.key()) {
+            self.notes = None; // notes never outlive their row's selection
+        }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add(egui::Label::new(semi(&c.name).size(16.0).color(t.primary)).wrap());
+            let item = |ui: &mut Ui, label: &str, value: &str| {
+                ui.add_space(8.0);
+                ui.label(RichText::new(label).size(12.0).color(t.muted));
+                ui.add(egui::Label::new(RichText::new(value).color(t.primary)).wrap().selectable(true));
+            };
+            item(ui, "Address", &c.address);
+            if !c.username.is_empty() {
+                item(ui, "User", &c.username);
+            }
+            item(ui, "Folder", if c.folder.is_empty() { "(root)" } else { &c.folder });
+            item(ui, "Source", if c.source == Source::Local { "Local" } else { "Passbolt" });
+            if !c.description.is_empty() {
+                item(ui, "Description", &c.description);
+            }
+            if c.source == Source::Passbolt {
+                match self.notes.as_ref().map(|(_, text)| text.clone()) {
+                    Some(text) if text.is_empty() => item(ui, "Notes", "No notes"),
+                    Some(text) => item(ui, "Notes", &text),
+                    None => {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Notes").size(12.0).color(t.muted));
+                        if ui.button((icon(LOCK, 14.0, t.muted), "Show notes")).on_hover_text("Decrypts the notes stored in Passbolt").clicked() {
+                            self.send(Cmd::Notes { id: c.id.clone() });
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn table(&mut self, ui: &mut Ui, rows: &[Connection], sel: usize, action: &mut Option<RowAction>) {
@@ -514,7 +569,7 @@ impl App {
                     }
                     row.col(|ui| {
                         plain(ui);
-                        let (dot, word) = if c.source == Source::Local { (t.accent, "Local") } else { (t.muted, "Passbolt") };
+                        let (dot, word) = if c.source == Source::Local { (t.success, "Local") } else { (t.muted, "Passbolt") };
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.0, dot);
                         ui.label(RichText::new(word).color(t.secondary));
@@ -678,7 +733,7 @@ mod tests {
     use super::*;
 
     fn conn(name: &str, folder: &str, last_used: Option<u64>) -> Connection {
-        Connection { id: name.into(), source: Source::Local, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: folder.into(), last_used }
+        Connection { id: name.into(), source: Source::Local, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: folder.into(), description: String::new(), last_used }
     }
 
     #[test]

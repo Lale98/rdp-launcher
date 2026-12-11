@@ -9,6 +9,15 @@ pub enum Protection {
     Master,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PassboltConfig {
     pub url: String,
@@ -20,6 +29,9 @@ pub struct Config {
     pub local_protection: Protection,
     pub rdp_options: Vec<String>,
     pub passbolt: Option<PassboltConfig>,
+    /// Missing in files written before the setting existed.
+    #[serde(default)]
+    pub theme: ThemeChoice,
 }
 
 impl Config {
@@ -30,6 +42,7 @@ impl Config {
                 .map(String::from)
                 .to_vec(),
             passbolt: None,
+            theme: ThemeChoice::System,
         }
     }
 
@@ -68,6 +81,12 @@ mod tests {
         assert_eq!(Config::load(&path).unwrap(), Some(c));
         assert!(std::fs::read_to_string(&path).unwrap().contains("local_protection = \"master\""));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn config_without_theme_defaults_to_system() {
+        let c: Config = toml::from_str("local_protection = \"dpapi\"\nrdp_options = []\n").unwrap();
+        assert_eq!(c.theme, ThemeChoice::System);
     }
 
     #[test]

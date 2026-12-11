@@ -24,16 +24,18 @@ pub fn data_dir() -> PathBuf {
 
 fn main() -> eframe::Result {
     rdp::cleanup_stale_files();
+    // A config read error is reported by the worker; here it only means the default theme.
+    let theme = config::Config::load(&worker::config_path()).ok().flatten().map(|c| c.theme).unwrap_or_default();
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_title("rdp-launcher").with_inner_size([960.0, 600.0]).with_min_inner_size([720.0, 420.0]),
+        viewport: eframe::egui::ViewportBuilder::default().with_title("rdp-launcher").with_inner_size([1120.0, 600.0]).with_min_inner_size([960.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
         "rdp-launcher",
         options,
         Box::new(|cc| {
-            ui::theme::install(&cc.egui_ctx);
-            Ok(Box::new(ui::App::new()))
+            ui::theme::install(&cc.egui_ctx, theme);
+            Ok(Box::new(ui::App::new(theme)))
         }),
     )
 }

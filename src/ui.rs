@@ -3,15 +3,15 @@
 mod list;
 pub mod theme;
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Frame, Key, Margin, RichText};
 
 use self::list::{FolderDialog, SortCol, View};
-use self::theme::{card, keycap, primary_button, text_edit, tok};
+use self::theme::{card, keycap, primary_button, text_edit, tok, LOCK};
 
-use crate::config::Protection;
+use crate::config::{Protection, ThemeChoice};
 use crate::connection::Connection;
 use crate::local::validate;
 use crate::lock::is_session_locked;
@@ -29,7 +29,6 @@ pub fn filter<'a>(conns: &'a [Connection], query: &str) -> Vec<&'a Connection> {
 #[derive(PartialEq, Clone, Copy)]
 enum Screen {
     Loading,
-    Welcome,
     Unlock,
     Mfa,
     List,
@@ -72,10 +71,13 @@ pub struct App {
     working: bool,
     last_lock_check: Instant,
     was_locked: bool,
-    // Welcome
-    protection: Protection,
-    master: String,
-    confirm: String,
+    theme: ThemeChoice,
+    /// The first start: Settings opens as the Passbolt setup, with a skip button.
+    first_run: bool,
+    /// Passbolt was just connected from Settings: leave for the list once its connections arrive.
+    leave_settings: bool,
+    /// "Skip" on the Passbolt unlock screen: the list shows the inline prompt until the next session lock.
+    skipped_unlock: bool,
     // Unlock / Mfa
     unlock_master: String,
     unlock_passphrase: String,
@@ -92,6 +94,8 @@ pub struct App {
     selected_key: Option<String>,
     scroll_to_selected: bool,
     confirm_delete: Option<(String, String)>,
+    /// Decrypted Passbolt notes of the selected row: (connection key, text). Shown on request, cleared on lock.
+    notes: Option<(String, String)>,
     // Editor
     editing: Option<String>,
     name: String,
@@ -106,10 +110,12 @@ pub struct App {
     key_path: String,
     pb_passphrase: String,
     confirm_disconnect: bool,
+    /// The open-file dialog runs on its own thread; the chosen path arrives here.
+    key_pick: Option<Receiver<Option<String>>>,
 }
 
 impl App {
-    pub fn new() -> App {
+    pub fn new(theme: ThemeChoice) -> App {
         let (tx, rx) = spawn();
         App {
             tx,
@@ -124,9 +130,10 @@ impl App {
             working: true, // the worker's first event may take a moment: show a busy state until it arrives
             last_lock_check: Instant::now(),
             was_locked: false,
-            protection: Protection::Dpapi,
-            master: String::new(),
-            confirm: String::new(),
+            theme,
+            first_run: false,
+            leave_settings: false,
+            skipped_unlock: false,
             unlock_master: String::new(),
             unlock_passphrase: String::new(),
             mfa_code: String::new(),
@@ -139,6 +146,7 @@ impl App {
             selected_key: None,
             scroll_to_selected: false,
             confirm_delete: None,
+            notes: None,
             editing: None,
             name: String::new(),
             address: String::new(),
@@ -151,6 +159,7 @@ impl App {
             key_path: String::new(),
             pb_passphrase: String::new(),
             confirm_disconnect: false,
+            key_pick: None,
         }
     }
 
@@ -168,15 +177,24 @@ impl App {
     }
 
     fn clear_secrets(&mut self) {
-        for s in [&mut self.master, &mut self.confirm, &mut self.unlock_master, &mut self.unlock_passphrase, &mut self.mfa_code, &mut self.password, &mut self.pb_passphrase] {
+        for s in [&mut self.unlock_master, &mut self.unlock_passphrase, &mut self.mfa_code, &mut self.password, &mut self.pb_passphrase] {
             s.clear();
         }
+        self.notes = None;
     }
 
     fn on_event(&mut self, event: Event) {
-        self.working = false;
+        // `PassboltUrl` always comes before the rest of its command's events: the command is not done yet.
+        if !matches!(event, Event::PassboltUrl(_)) {
+            self.working = false;
+        }
         match event {
-            Event::NeedSetup => self.go(Screen::Welcome),
+            Event::NeedSetup => {
+                // Passbolt first: local connections get the Windows-account protection without asking.
+                self.first_run = true;
+                self.send(Cmd::Setup { protection: Protection::Dpapi, master_password: None });
+                self.go(Screen::Settings);
+            }
             Event::NeedUnlock { master, passbolt } => {
                 self.unlock = (master, passbolt);
                 if master {
@@ -185,6 +203,8 @@ impl App {
                     self.folder_dialog = None;
                     self.clear_secrets();
                     self.go(Screen::Unlock);
+                } else if passbolt && !self.skipped_unlock && matches!(self.screen, Screen::Loading | Screen::Unlock | Screen::Mfa | Screen::List) {
+                    self.go(Screen::Unlock); // also after a wrong passphrase, which first passes through the list
                 } else if matches!(self.screen, Screen::Loading | Screen::Unlock | Screen::Mfa) {
                     self.go(Screen::List); // locals first, the Passbolt prompt sits above the list
                 }
@@ -205,15 +225,25 @@ impl App {
                 }
                 self.conns = conns;
                 self.unlock.0 = false;
-                if !matches!(self.screen, Screen::List | Screen::Settings | Screen::Editor) {
+                let awaiting_passphrase = self.screen == Screen::Unlock && self.unlock.1;
+                let leave = std::mem::take(&mut self.leave_settings) && self.screen == Screen::Settings;
+                if leave || (!awaiting_passphrase && !matches!(self.screen, Screen::List | Screen::Settings | Screen::Editor)) {
                     self.go(Screen::List);
                 }
             }
             Event::PassboltUrl(url) => {
                 if url.is_none() {
                     self.unlock.1 = false; // disconnected: no Passbolt passphrase to ask for
+                } else if self.screen == Screen::Settings && self.passbolt_url.is_none() {
+                    self.first_run = false; // just connected: back to the list (or on to MFA) after the login
+                    self.leave_settings = true;
                 }
                 self.passbolt_url = url;
+            }
+            Event::Notes { key, text } => {
+                if self.selected_key.as_deref() == Some(key.as_str()) {
+                    self.notes = Some((key, text)); // a late answer for another row is dropped
+                }
             }
             Event::Status(s) => self.status = Some((s, false)),
             Event::Error(e) => self.status = Some((e, true)),
@@ -229,51 +259,57 @@ impl App {
             let locked = is_session_locked();
             if locked && !self.was_locked {
                 self.clear_secrets();
+                self.skipped_unlock = false;
                 let _ = self.tx.send(Cmd::Lock);
             }
             self.was_locked = locked;
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.working { 250 } else { 2000 }));
-    }
-
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Protect local connections with:");
-        ui.radio_value(&mut self.protection, Protection::Dpapi, "Windows account (DPAPI)");
-        ui.radio_value(&mut self.protection, Protection::Master, "Master password");
-        let mut ok = true;
-        if self.protection == Protection::Master {
-            field(ui, "Master password", &mut self.master, true);
-            field(ui, "Confirm", &mut self.confirm, true);
-            let color = tok(ui).secondary;
-            ui.label(RichText::new("If you forget it, local connections cannot be recovered.").color(color));
-            ok = !self.master.is_empty() && self.master == self.confirm;
+        if let Some(Ok(picked)) = self.key_pick.as_ref().map(Receiver::try_recv) {
+            self.key_pick = None;
+            if let Some(path) = picked {
+                self.key_path = path;
+            }
         }
-        ui.add_space(8.0);
-        if ui.add_enabled_ui(ok, |ui| primary_button(ui, None, "Continue", None)).inner.clicked() {
-            let master_password = (self.protection == Protection::Master).then(|| take_opt(&mut self.master)).flatten();
-            self.confirm.clear();
-            self.send(Cmd::Setup { protection: self.protection, master_password });
-        }
+        let busy = self.working || self.key_pick.is_some();
+        ctx.request_repaint_after(Duration::from_millis(if busy { 250 } else { 2000 }));
     }
 
     fn unlock_screen(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Unlock");
+        let passbolt_only = !self.unlock.0;
+        ui.heading(if passbolt_only { "Unlock Passbolt" } else { "Unlock" });
+        if self.unlock.1 {
+            let color = tok(ui).secondary;
+            let from = self.passbolt_url.as_deref().map(|u| format!(" from {u}")).unwrap_or_default();
+            ui.label(RichText::new(format!("Enter your Passbolt passphrase to load your connections{from}.")).color(color));
+        }
+        let focus = std::mem::take(&mut self.focus_field);
         let mut enter = false;
         if self.unlock.0 {
             let r = field(ui, "Master password", &mut self.unlock_master, true);
-            if std::mem::take(&mut self.focus_field) {
+            if focus {
                 r.request_focus();
             }
             enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         }
         if self.unlock.1 {
             let r = field(ui, "Passbolt passphrase", &mut self.unlock_passphrase, true);
+            if focus && !self.unlock.0 {
+                r.request_focus();
+            }
             enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         }
+        let ok = !(passbolt_only && self.unlock_passphrase.is_empty());
         ui.add_space(8.0);
-        if primary_button(ui, None, "Unlock", None).clicked() || enter {
-            self.submit_unlock();
-        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled_ui(ok, |ui| primary_button(ui, Some(LOCK), "Unlock", None)).inner.clicked() || (enter && ok) {
+                self.submit_unlock();
+            }
+            if passbolt_only && ui.button("Skip").on_hover_text("Use local connections only").clicked() {
+                self.skipped_unlock = true;
+                self.unlock_passphrase.clear();
+                self.go(Screen::List);
+            }
+        });
     }
 
     fn submit_unlock(&mut self) {
@@ -390,10 +426,16 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Settings");
+        let secondary = tok(ui).secondary;
+        if self.first_run {
+            ui.heading("Connect Passbolt");
+            ui.label(RichText::new("Your RDP connections are loaded from Passbolt.").color(secondary));
+        } else {
+            ui.heading("Settings");
+            section(ui, "Passbolt");
+        }
         if let Some(url) = self.passbolt_url.clone() {
-            let color = tok(ui).secondary;
-            ui.label(RichText::new(format!("Connected to {url}")).color(color));
+            ui.label(RichText::new(format!("Connected to {url}")).color(secondary));
             if self.confirm_disconnect {
                 ui.horizontal(|ui| {
                     ui.label("Remove the Passbolt key and session from this PC?");
@@ -409,8 +451,26 @@ impl App {
                 self.confirm_disconnect = true;
             }
         } else {
-            field(ui, "URL", &mut self.url, false);
-            field(ui, "Private key file (.asc)", &mut self.key_path, false);
+            let r = field(ui, "URL", &mut self.url, false);
+            if self.first_run && std::mem::take(&mut self.focus_field) {
+                r.request_focus();
+            }
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                caption(ui, "Private key file (.asc)");
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(self.key_pick.is_none(), egui::Button::new("Browse…")).clicked() {
+                            let (tx, rx) = channel();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(pick_key_file());
+                            });
+                            self.key_pick = Some(rx);
+                        }
+                        ui.add(text_edit(&mut self.key_path).hint_text("Choose the key exported from Passbolt").desired_width(f32::INFINITY));
+                    });
+                });
+            });
             field(ui, "Passphrase", &mut self.pb_passphrase, true);
             let ok = ![&self.url, &self.key_path, &self.pb_passphrase].iter().any(|s| s.trim().is_empty());
             ui.add_space(8.0);
@@ -419,15 +479,60 @@ impl App {
                 self.send(Cmd::ConnectPassbolt { url: self.url.clone(), key_path: self.key_path.clone(), passphrase });
             }
         }
+        if !self.first_run {
+            section(ui, "Appearance");
+            ui.horizontal(|ui| {
+                for (choice, label) in [(ThemeChoice::System, "Follow Windows"), (ThemeChoice::Light, "Light"), (ThemeChoice::Dark, "Dark")] {
+                    if ui.selectable_value(&mut self.theme, choice, label).changed() {
+                        theme::apply(ui.ctx(), self.theme);
+                        let _ = self.tx.send(Cmd::SetTheme(self.theme)); // no reply on success: `send` would leave the UI busy
+                    }
+                }
+            });
+            section(ui, "Local connections");
+            ui.label(RichText::new("Stored only on this PC, outside Passbolt. Shortcut: Ctrl+N in the list.").color(secondary));
+            if ui.button("Add local connection").clicked() {
+                self.pb_passphrase.clear();
+                self.open_editor(None);
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("RDP options can be changed in config.toml (see README).").color(secondary));
+        }
         ui.add_space(8.0);
-        let color = tok(ui).secondary;
-        ui.label(RichText::new("RDP options can be changed in config.toml (see README).").color(color));
-        ui.add_space(8.0);
-        if ui.button("Back").clicked() {
+        if ui.button(if self.first_run { "Skip, use local connections only" } else { "Back" }).clicked() {
+            self.first_run = false;
             self.pb_passphrase.clear();
             self.go(Screen::List);
         }
     }
+}
+
+/// A section title inside a settings card, with room above it.
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(12.0);
+    ui.label(theme::semi(title).size(14.0));
+}
+
+/// The Windows open-file dialog for the Passbolt key; `None` when cancelled. Blocks: call it off the UI thread.
+fn pick_key_file() -> Option<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+    let filter: Vec<u16> = "Private key (*.asc, *.txt)\0*.asc;*.txt\0All files\0*.*\0\0".encode_utf16().collect();
+    let mut path = [0u16; 1024];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(path.as_mut_ptr()),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    // SAFETY: `filter` and `path` outlive the call, and `nMaxFile` is the length of `path`.
+    if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+        return None;
+    }
+    let len = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+    Some(String::from_utf16_lossy(&path[..len]))
 }
 
 impl eframe::App for App {
@@ -480,7 +585,6 @@ impl eframe::App for App {
                             ui.label("Loading…");
                         }
                     },
-                    Screen::Welcome => card(ui, |ui| self.welcome(ui)),
                     Screen::Unlock => card(ui, |ui| self.unlock_screen(ui)),
                     Screen::Mfa => card(ui, |ui| self.mfa(ui)),
                     Screen::Editor => card(ui, |ui| self.editor(ui)),
@@ -499,7 +603,7 @@ mod tests {
 
     #[test]
     fn filter_matches_name_address_username_case_insensitive() {
-        let c = |n: &str, a: &str, u: &str| Connection { id: n.into(), source: Source::Local, name: n.into(), address: a.into(), username: u.into(), folder: String::new(), last_used: None };
+        let c = |n: &str, a: &str, u: &str| Connection { id: n.into(), source: Source::Local, name: n.into(), address: a.into(), username: u.into(), folder: String::new(), description: String::new(), last_used: None };
         let all = vec![c("Server A", "10.0.0.3", "alice"), c("Other", "srv2", "admin")];
         assert_eq!(filter(&all, "SERVER").len(), 1);
         assert_eq!(filter(&all, "0.0.3").len(), 1);

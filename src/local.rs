@@ -129,6 +129,7 @@ impl LocalStore {
                 address: r.address,
                 username: r.username,
                 folder: r.folder,
+                description: String::new(),
                 last_used: None,
             })
             .collect())

@@ -24,14 +24,13 @@ The executable is `target\release\rdp-launcher.exe`.
 
 ## First start
 
-The first time the app runs it asks how local connections are protected:
+The first time the app runs it opens the Passbolt setup (see below). **Skip** to use local connections only; you can connect Passbolt later from **Settings**.
 
-- **Windows account (DPAPI):** no password to remember. The data can only be opened by your Windows user on this PC.
-- **Master password:** the data is encrypted with a key derived from a password you choose. You are asked for it at every start and after the Windows session is locked. If you forget it, local connections cannot be recovered.
+Local connections are protected with your Windows account (DPAPI): no password to remember, and the data can only be opened by your Windows user on this PC. Installations set up with a **master password** by an earlier version keep asking for it at every start and after the Windows session is locked.
 
 ## Local connections
 
-Use **Add** (`Ctrl+N`) to save a name, address (`host` or `host:port`), username, folder and password. **Edit** and **Delete** (right-click a row) work on local rows only. When editing, an empty password keeps the current one; tick **Clear password** to remove it (mstsc will then ask for it).
+Local connections are secondary to Passbolt: add one with `Ctrl+N` in the list or **Settings → Add local connection**, then save a name, address (`host` or `host:port`), username, folder and password. **Edit** and **Delete** (right-click a row) work on local rows only. When editing, an empty password keeps the current one; tick **Clear password** to remove it (mstsc will then ask for it).
 
 In the list: type to search all folders (name, address, username), click a column header to sort, use the arrow keys, `Enter` or a double click to connect, `F5` to refresh.
 
@@ -43,16 +42,18 @@ Folders are listed on the left: **Recent** (the last 10 connections you started)
 - Moving a Passbolt connection only changes it in this app; nothing is written to the Passbolt server.
 - Folders, moves and recent connections are stored encrypted together with the local connections. After the first save with this version, an older version of the app can no longer read `connections.bin`.
 
-The theme follows the Windows light/dark setting.
+The theme follows the Windows light/dark setting; **Settings → Appearance** can force light or dark.
+
+The panel on the right shows the selected connection. For Passbolt rows it shows the description and, with **Show notes**, the encrypted notes (decrypted on request, cleared when you select another row or Windows locks).
 
 ## Passbolt (optional)
 
-Open **Settings** and enter the server URL, the path of your private key file (`.asc`, exported from Passbolt) and its passphrase. After connecting you can delete the `.asc` file: the key is stored encrypted by the app.
+Open **Settings** (shown automatically at the first start) and enter the server URL, your private key file (`.asc`, exported from Passbolt; type the path or pick it with **Browse…**) and its passphrase. After connecting you can delete the `.asc` file: the key is stored encrypted by the app.
 
 - Only resources whose URI has the form `rdp://host[:port]` are shown, with source `Passbolt`. The resource username and password are used to connect.
 - If the server asks for a second factor, only **TOTP** (the 6-digit code) is supported. The device is remembered when the server allows it.
 - The server's key fingerprint is pinned when you connect: the check detects a server key change and the app then refuses to connect. Transport security relies on HTTPS (the URL must start with `https://`).
-- When Passbolt is connected, its passphrase is asked after each start and after each Windows lock (the passphrase is never stored).
+- When Passbolt is connected, its passphrase is asked on a dedicated screen after each start and after each Windows lock (the passphrase is never stored). **Skip** shows the list with an inline prompt instead.
 - Passbolt is always optional: if it is unreachable or the passphrase is wrong, local connections keep working.
 - Resources with encrypted metadata (Passbolt v5) are implemented but untested.
 

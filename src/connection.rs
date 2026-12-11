@@ -13,6 +13,8 @@ pub struct Connection {
     pub username: String,
     /// Folder path like `Customers/Acme`; empty is the root.
     pub folder: String,
+    /// Passbolt's plain (v4) or metadata (v5) description; empty for local connections.
+    pub description: String,
     /// Unix seconds of the last launch from this app.
     pub last_used: Option<u64>,
 }
