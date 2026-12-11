@@ -7,6 +7,7 @@ mod lock;
 mod passbolt;
 mod rdp;
 mod ui;
+mod update;
 mod vault;
 mod worker;
 

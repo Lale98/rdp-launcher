@@ -112,6 +112,9 @@ pub struct App {
     confirm_disconnect: bool,
     /// The open-file dialog runs on its own thread; the chosen path arrives here.
     key_pick: Option<Receiver<Option<String>>>,
+    /// The start-up update check; it sends the newer version, if any, then closes.
+    update_check: Receiver<String>,
+    update: Option<String>,
 }
 
 impl App {
@@ -160,6 +163,8 @@ impl App {
             pb_passphrase: String::new(),
             confirm_disconnect: false,
             key_pick: None,
+            update_check: crate::update::spawn_check(),
+            update: None,
         }
     }
 
@@ -269,6 +274,9 @@ impl App {
             if let Some(path) = picked {
                 self.key_path = path;
             }
+        }
+        if let Ok(version) = self.update_check.try_recv() {
+            self.update = Some(version);
         }
         let busy = self.working || self.key_pick.is_some();
         ctx.request_repaint_after(Duration::from_millis(if busy { 250 } else { 2000 }));
@@ -546,6 +554,13 @@ impl eframe::App for App {
             ui.horizontal_centered(|ui| {
                 if in_list {
                     ui.label(RichText::new(format!("{} connection{}", self.shown, if self.shown == 1 { "" } else { "s" })).size(12.0).color(t.muted));
+                }
+                if let Some(version) = &self.update {
+                    let text = format!("Version {version} is available: close the app and run {}", crate::update::UPDATE_COMMAND);
+                    let label = egui::Label::new(RichText::new(text).size(12.0).color(t.secondary)).sense(egui::Sense::click());
+                    if ui.add(label).on_hover_text("Click to copy the command").clicked() {
+                        ui.ctx().copy_text(crate::update::UPDATE_COMMAND.to_string());
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match (&self.status, self.working) {
                     (_, true) => {
