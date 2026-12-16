@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use chacha20poly1305::aead::Generate;
 use serde::{Deserialize, Serialize};
 
-use crate::connection::{Connection, Source};
+use crate::connection::{Connection, Kind, Source};
 use crate::vault::{self, MasterKey};
 use crate::R;
 
@@ -23,6 +23,8 @@ struct Record {
     password: String,
     #[serde(default)]
     folder: String,
+    #[serde(default)]
+    kind: Kind,
 }
 
 /// Plaintext of `connections.bin`; no `Debug` on purpose, it holds the passwords.
@@ -58,7 +60,7 @@ pub struct Library {
 
 const MAX_RECENT: usize = 50;
 
-pub fn validate(name: &str, address: &str) -> Result<(), String> {
+pub fn validate(kind: Kind, name: &str, address: &str) -> Result<(), String> {
     let (name, address) = (name.trim(), address.trim());
     if name.is_empty() {
         Err("Name is required".into())
@@ -66,6 +68,15 @@ pub fn validate(name: &str, address: &str) -> Result<(), String> {
         Err("Address is required".into())
     } else if address.contains(char::is_whitespace) {
         Err("Address must not contain spaces".into())
+    } else if kind == Kind::Web {
+        let lower = address.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            crate::web::check_url(address).map_err(String::from)
+        } else {
+            Err("The address must start with http:// or https://".into())
+        }
+    } else if address.contains("://") {
+        Err("Use host or host:port".into())
     } else {
         Ok(())
     }
@@ -125,6 +136,7 @@ impl LocalStore {
             .map(|r| Connection {
                 id: r.id,
                 source: Source::Local,
+                kind: r.kind,
                 name: r.name,
                 address: r.address,
                 username: r.username,
@@ -144,8 +156,8 @@ impl LocalStore {
         Ok(self.load()?.connections.into_iter().find(|r| r.id == id).map(|r| r.password).filter(|p| !p.is_empty()))
     }
 
-    pub fn add(&self, name: &str, address: &str, username: &str, password: &str, folder: &str) -> R<String> {
-        validate(name, address)?;
+    pub fn add(&self, kind: Kind, name: &str, address: &str, username: &str, password: &str, folder: &str) -> R<String> {
+        validate(kind, name, address)?;
         let folder = normalize_folder(folder)?;
         let id: String = <[u8; 8]>::try_generate()?.iter().map(|b| format!("{b:02x}")).collect();
         let mut store = self.load()?;
@@ -156,16 +168,19 @@ impl LocalStore {
             username: username.into(),
             password: password.into(),
             folder,
+            kind,
         });
         self.save(&store)?;
         Ok(id)
     }
 
-    pub fn update(&self, id: &str, name: &str, address: &str, username: &str, password: Option<&str>, folder: &str) -> R<()> {
-        validate(name, address)?;
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&self, id: &str, kind: Kind, name: &str, address: &str, username: &str, password: Option<&str>, folder: &str) -> R<()> {
+        validate(kind, name, address)?;
         let folder = normalize_folder(folder)?;
         let mut store = self.load()?;
         let record = store.connections.iter_mut().find(|r| r.id == id).ok_or("Connection not found")?;
+        record.kind = kind;
         record.name = name.trim().into();
         record.address = address.trim().into();
         record.username = username.into();
@@ -301,20 +316,39 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_bad_fields() {
-        assert_eq!(validate(" ", "10.0.0.1"), Err("Name is required".into()));
-        assert_eq!(validate("A", ""), Err("Address is required".into()));
-        assert_eq!(validate("A", "10.0.0.1 x"), Err("Address must not contain spaces".into()));
-        assert_eq!(validate("A", "host.example.com:3390"), Ok(()));
+    fn validate_by_kind() {
+        assert_eq!(validate(Kind::Rdp, " ", "10.0.0.1"), Err("Name is required".into()));
+        assert_eq!(validate(Kind::Rdp, "A", ""), Err("Address is required".into()));
+        assert_eq!(validate(Kind::Rdp, "A", "10.0.0.1 x"), Err("Address must not contain spaces".into()));
+        assert_eq!(validate(Kind::Rdp, "A", "host.example.com:3390"), Ok(()));
+        assert_eq!(validate(Kind::Ssh, "A", "[::1]:22"), Ok(()));
+        assert_eq!(validate(Kind::Ssh, "A", "https://x"), Err("Use host or host:port".into()));
+        assert_eq!(validate(Kind::Rdp, "A", "https://x"), Err("Use host or host:port".into()));
+        assert_eq!(validate(Kind::Web, "A", "grafana.example.com"), Err("The address must start with http:// or https://".into()));
+        assert_eq!(validate(Kind::Web, "A", "https://h:8443/a?b=1"), Ok(()));
+        assert!(validate(Kind::Web, "A", "https://").is_err());
+        assert!(validate(Kind::Web, "A", "https://:8080").is_err());
+    }
+
+    #[test]
+    fn record_without_kind_is_rdp() {
+        let path = tmp("no-kind");
+        let plain = br#"{"connections":[{"id":"01","name":"Old","address":"10.0.0.9","username":"alice","password":"pw"}]}"#;
+        std::fs::write(&path, vault::protect(plain).unwrap()).unwrap();
+        let store = LocalStore::open(&path, Cipher::Dpapi).unwrap();
+        assert_eq!(store.list().unwrap()[0].kind, Kind::Rdp);
+        std::fs::remove_file(&path).unwrap();
     }
 
     fn exercise(store: &LocalStore) {
-        let id = store.add("Server A", "10.0.0.5", "alice", "pàss; \"è\"", "").unwrap();
+        let id = store.add(Kind::Ssh, "Server A", "10.0.0.5", "alice", "pàss; \"è\"", "").unwrap();
         assert_eq!(store.list().unwrap()[0].address, "10.0.0.5");
+        assert_eq!(store.list().unwrap()[0].kind, Kind::Ssh);
         assert_eq!(store.password(&id).unwrap().as_deref(), Some("pàss; \"è\""));
-        store.update(&id, "Server B", "10.0.0.6", "alice", None, "").unwrap();
+        store.update(&id, Kind::Web, "Server B", "http://10.0.0.6", "alice", None, "").unwrap();
+        assert_eq!(store.list().unwrap()[0].kind, Kind::Web);
         assert_eq!(store.password(&id).unwrap().as_deref(), Some("pàss; \"è\""));
-        store.update(&id, "Server B", "10.0.0.6", "alice", Some(""), "").unwrap();
+        store.update(&id, Kind::Web, "Server B", "http://10.0.0.6", "alice", Some(""), "").unwrap();
         assert_eq!(store.password(&id).unwrap(), None);
         store.delete(&id).unwrap();
         assert!(store.list().unwrap().is_empty());
@@ -381,8 +415,8 @@ mod tests {
         let store = LocalStore::create(&path, Cipher::Dpapi).unwrap();
         store.create_folder("A/B").unwrap();
         store.create_folder("AB").unwrap();
-        let id = store.add("S", "10.0.0.1", "alice", "", "A/B").unwrap();
-        let other = store.add("T", "10.0.0.2", "alice", "", "AB").unwrap();
+        let id = store.add(Kind::Rdp, "S", "10.0.0.1", "alice", "", "A/B").unwrap();
+        let other = store.add(Kind::Rdp, "T", "10.0.0.2", "alice", "", "AB").unwrap();
         store.move_to("p:moved", "A/C").unwrap(); // existing override under A
         let paths = HashMap::from([("pb1".to_string(), "A/X".to_string()), ("moved".to_string(), "Z".to_string()), ("pb2".to_string(), "AB".to_string())]);
         assert_eq!(store.rename_folder("A", "A/Sub", &paths).unwrap_err().to_string(), "Cannot move a folder into itself");
@@ -405,7 +439,7 @@ mod tests {
         let path = tmp("delete-folder");
         let store = LocalStore::create(&path, Cipher::Dpapi).unwrap();
         store.create_folder("A/B").unwrap();
-        let id = store.add("S", "10.0.0.1", "alice", "", "A/B").unwrap();
+        let id = store.add(Kind::Rdp, "S", "10.0.0.1", "alice", "", "A/B").unwrap();
         assert_eq!(store.delete_folder("A", false).unwrap_err().to_string(), "Folder is not empty");
         assert_eq!(store.delete_folder("A/B", true).unwrap_err().to_string(), "Folder is not empty");
         store.delete(&id).unwrap();
@@ -421,7 +455,7 @@ mod tests {
     fn move_and_touch() {
         let path = tmp("touch");
         let store = LocalStore::create(&path, Cipher::Dpapi).unwrap();
-        let id = store.add("S", "10.0.0.1", "alice", "", "").unwrap();
+        let id = store.add(Kind::Rdp, "S", "10.0.0.1", "alice", "", "").unwrap();
         store.move_to(&format!("l:{id}"), " X / Y ").unwrap();
         assert_eq!(store.list().unwrap()[0].folder, "X/Y");
         store.move_to("p:abc", "").unwrap();

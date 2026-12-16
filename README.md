@@ -1,10 +1,10 @@
 # RDP Launcher
 
-A small Windows app that keeps your Remote Desktop connections in one searchable list and starts `mstsc` with the saved credentials, without a password prompt. Connections can be stored locally and, optionally, read from a [Passbolt](https://www.passbolt.com/) server.
+A small Windows app that keeps your Remote Desktop, SSH and web connections in one searchable list and starts `mstsc` (RDP), `ssh` or the browser with the saved credentials, without a password prompt. Connections can be stored locally and, optionally, read from a [Passbolt](https://www.passbolt.com/) server.
 
 ## Installation
 
-The app is published on Nexus as the npm package `@utility/rdp-launcher`, for Windows 10/11 x64. It needs [Node.js](https://nodejs.org/) (for npm).
+The app is published on Nexus as the npm package `@utility/rdp-launcher`, for Windows 10/11 x64. It needs [Node.js](https://nodejs.org/) (for npm). SSH connections need the Windows OpenSSH client 8.4 or newer (for `SSH_ASKPASS_REQUIRE`); Windows 10 and 11 ship a newer one.
 
 Tell npm where the `@utility` packages live (once per PC):
 
@@ -40,9 +40,28 @@ Local connections are protected with your Windows account (DPAPI): no password t
 
 ## Local connections
 
-Local connections are secondary to Passbolt: add one with `Ctrl+N` in the list or **Settings → Add local connection**, then save a name, address (`host` or `host:port`), username, folder and password. **Edit** and **Delete** (right-click a row) work on local rows only. When editing, an empty password keeps the current one; tick **Clear password** to remove it (mstsc will then ask for it).
+Local connections are secondary to Passbolt: add one with `Ctrl+N` in the list or **Settings → Add local connection**, then save a name, type (RDP, SSH or Web), address, username, folder and password. The address is `host` or `host:port` for RDP and SSH, a full `http://` or `https://` URL for Web. **Edit** (right-click a row, or **Edit connection** in the right panel) opens the editor for local rows; for Passbolt rows **Open in Passbolt** opens the resource page in the Passbolt web app; **Delete** works on local rows only. When editing, an empty password keeps the current one; tick **Clear password** to remove it (mstsc will then ask for it; ssh asks in the terminal; for Web nothing is copied).
 
 In the list: type to search all folders (name, address, username), click a column header to sort, use the arrow keys, `Enter` or a double click to connect, `F5` to refresh.
+
+## Types
+
+Connections are of three types: **RDP**, **SSH** and **Web**. The toolbar has a chip for each; they filter the list, the search, **Recent** and the folder counts. RDP and SSH are on by default, at least one chip always stays on, and the choice is saved as `visible_kinds` in `config.toml`. The **Type** column shows the type of each row. Only RDP rows show the "session open" indicator.
+
+### SSH
+
+Connecting opens `ssh` in a new Windows Terminal window (`wt.exe`), or in a classic console window if Windows Terminal is not installed.
+
+- With a saved password the login is automatic: the app is used as `SSH_ASKPASS` helper and answers the password prompt once (`NumberOfPasswordPrompts=1`, so a wrong password does not retry). The saved password is offered only to the target host's own password prompt; jump hosts (`ProxyJump`) prompt in the terminal. Without a saved password ssh behaves as usual (keys, agent).
+- Host key confirmation, 2FA codes and key passphrases are typed in the terminal; non-ASCII input there may not be read correctly (console code page).
+- Host and username are refused if they start with `-` or contain spaces, control characters or `;`. Entries of `ssh_options` (see **Configuration**) are refused if they contain control characters or `;`.
+- Extra ssh arguments can be set with `ssh_options`.
+
+### Web
+
+Connecting opens the URL in the default browser; only `http://` and `https://` URLs are opened. The password is copied to the clipboard, excluded from the clipboard history and the cloud clipboard, and cleared after 30 seconds unless you copied something else in the meantime. If you close the app within those 30 seconds the password stays on the clipboard.
+
+The row menu has **Copy username** (normal clipboard) and **Copy password** (same protection as above).
 
 ## Folders and recent
 
@@ -50,7 +69,7 @@ Folders are listed on the left: **Recent** (the last 10 connections you started)
 
 - Passbolt folders are mirrored in the tree.
 - Moving a Passbolt connection only changes it in this app; nothing is written to the Passbolt server.
-- Folders, moves and recent connections are stored encrypted together with the local connections. After the first save with this version, an older version of the app can no longer read `connections.bin`.
+- Folders, moves and recent connections are stored encrypted together with the local connections. An older version of the app can still read `connections.bin` but does not know the type: local SSH and Web connections show up as RDP, and saving with the older version makes that permanent.
 
 The theme follows the Windows light/dark setting; **Settings → Appearance** can force light or dark.
 
@@ -60,14 +79,15 @@ The panel on the right shows the selected connection. For Passbolt rows it shows
 
 Open **Settings** (shown automatically at the first start) and enter the server URL, your private key file (`.asc`, exported from Passbolt; type the path or pick it with **Browse…**) and its passphrase. After connecting you can delete the `.asc` file: the key is stored encrypted by the app.
 
-- Only resources whose URI has the form `rdp://host[:port]` are shown, with source `Passbolt`. The resource username and password are used to connect.
+- Resources are shown with source `Passbolt` when their URI is `rdp://host[:port]`, `ssh://[user@]host[:port]` or `http://` / `https://`. The resource username and password are used to connect; the user in an `ssh://` URI is used only when the resource username is empty.
+- With several URIs the first by priority wins: rdp, then ssh, then web. URIs without a scheme are ignored.
 - If the server asks for a second factor, only **TOTP** (the 6-digit code) is supported. The device is remembered when the server allows it.
 - The server's key fingerprint is pinned when you connect: the check detects a server key change and the app then refuses to connect. Transport security relies on HTTPS (the URL must start with `https://`).
 - When Passbolt is connected, its passphrase is asked on a dedicated screen after each start and after each Windows lock (the passphrase is never stored). **Skip** shows the list with an inline prompt instead.
 - Passbolt is always optional: if it is unreachable or the passphrase is wrong, local connections keep working.
 - Resources with encrypted metadata (Passbolt v5) are implemented but untested.
 
-Example: server `https://passbolt.example.com`, resource URI `rdp://10.0.0.5:3390`, username `alice`.
+Example: server `https://passbolt.example.com`, resource URI `rdp://10.0.0.5:3390` (or `ssh://10.0.0.5:22`), username `alice`.
 
 ## Configuration
 
@@ -75,6 +95,8 @@ All app files live in `%APPDATA%\rdp-launcher` (`config.toml`, `connections.bin`
 
 - `local_protection`: `"dpapi"` or `"master"`, chosen at first start.
 - `[passbolt]` table (written by Settings): `url` and `server_fingerprint`.
+- `visible_kinds`: the types shown in the list, `["rdp", "ssh"]` by default (set by the toolbar chips; an empty list goes back to the default).
+- `ssh_options`: extra arguments passed to `ssh`, none by default.
 - `rdp_options`: the lines are added as they are to every generated `.rdp` file:
 
 ```toml
@@ -87,19 +109,25 @@ rdp_options = [
 
 Any [RDP file setting](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/rdp-files) can be added here.
 
+```toml
+ssh_options = ["-o", "ServerAliveInterval=30"]
+```
+
 ## Security model
 
 Files in `%APPDATA%\rdp-launcher\`:
 
 | File | Content | Protection |
 |------|---------|------------|
-| `config.toml` | protection mode, Passbolt URL and server fingerprint, `rdp_options` | none (no secrets) |
+| `config.toml` | protection mode, Passbolt URL and server fingerprint, `visible_kinds`, `rdp_options`, `ssh_options` | none (no secrets) |
 | `connections.bin` | local connections and passwords, plus folders, moves and recent connections | DPAPI, or XChaCha20-Poly1305 with an Argon2id-derived key (master password) |
 | `key.bin` | your Passbolt private key (still passphrase-protected) | DPAPI |
 | `mfa.bin` | Passbolt "remember device" cookie | DPAPI |
 
 - Passwords, passphrases, the master password and tokens are never written to disk in clear text and never logged. The Passbolt passphrase and the master key are kept in memory only.
 - To connect, a temporary `rdp-launcher-*.rdp` file is created in `%TEMP%` with the password as a DPAPI blob (not clear text). It is deleted 10 seconds after mstsc starts; any left over (the app closed within 10 seconds, or a crash) are removed at the next start. mstsc shows its "unknown publisher" consent dialog for unsigned `.rdp` files.
+- To log in over SSH the password is passed to ssh as a DPAPI blob in the `RDP_LAUNCHER_ASKPASS` environment variable of the ssh process, for the whole ssh session, so it is in the environment of the Windows Terminal and ssh processes started for it; only your Windows user on this PC can read it. ssh does not forward local variables unless configured: never add it to `SendEnv`.
+- For Web connections the password sits on the clipboard for up to 30 seconds (see **Web**).
 - When the Windows session is locked (`Win+L`) the master key and the Passbolt passphrase are dropped from memory; unlock again on return.
 
 ## Starting over

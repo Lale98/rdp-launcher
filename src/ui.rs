@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Frame, Key, Margin, RichText};
 
-use self::list::{FolderDialog, SortCol, View};
+use self::list::{toggle_kind, FolderDialog, SortCol, View};
 use self::theme::{busy_bar, card, chip, keycap, primary_button, secondary_button, text_edit, tok, LOCK};
 
 use crate::config::{Protection, ThemeChoice};
-use crate::connection::Connection;
+use crate::connection::{Connection, Kind};
 use crate::local::validate;
 use crate::lock::is_session_locked;
 use crate::worker::{spawn, Cmd, Event};
@@ -75,6 +75,8 @@ pub struct App {
     last_lock_check: Instant,
     was_locked: bool,
     theme: ThemeChoice,
+    /// The connection kinds the list shows; never empty.
+    visible_kinds: Vec<Kind>,
     /// The first start: Settings opens as the Passbolt setup, with a skip button.
     first_run: bool,
     /// Passbolt was just connected from Settings: leave for the list once its connections arrive.
@@ -106,6 +108,7 @@ pub struct App {
     username: String,
     password: String,
     folder: String,
+    kind: Kind,
     clear_password: bool,
     editor_error: Option<String>,
     // Settings
@@ -119,10 +122,15 @@ pub struct App {
     update_check: Receiver<String>,
     update: Option<String>,
     confirm_update: bool,
+    /// Side panels of the main screen, hidden with the top bar buttons or by dragging their edge.
+    left_open: bool,
+    right_open: bool,
+    /// The closed sidebar is hovered: it shows over the table.
+    peek: bool,
 }
 
 impl App {
-    pub fn new(theme: ThemeChoice) -> App {
+    pub fn new(theme: ThemeChoice, visible_kinds: Vec<Kind>, (left_open, right_open): (bool, bool)) -> App {
         let (tx, rx) = spawn();
         App {
             tx,
@@ -139,6 +147,7 @@ impl App {
             last_lock_check: Instant::now(),
             was_locked: false,
             theme,
+            visible_kinds,
             first_run: false,
             leave_settings: false,
             skipped_unlock: false,
@@ -161,6 +170,7 @@ impl App {
             username: String::new(),
             password: String::new(),
             folder: String::new(),
+            kind: Kind::default(),
             clear_password: false,
             editor_error: None,
             url: String::new(),
@@ -171,6 +181,9 @@ impl App {
             update_check: crate::update::spawn_check(),
             update: None,
             confirm_update: false,
+            left_open,
+            right_open,
+            peek: false,
         }
     }
 
@@ -185,6 +198,12 @@ impl App {
         self.working = true;
         self.status = None;
         let _ = self.tx.send(cmd); // a dead worker already reported "Internal error"
+    }
+
+    /// Applies a new set of visible kinds and stores it. No reply on success: `send` would leave the UI busy.
+    fn set_visible_kinds(&mut self, kinds: Vec<Kind>) {
+        self.visible_kinds = kinds.clone();
+        let _ = self.tx.send(Cmd::SetVisibleKinds(kinds));
     }
 
     fn clear_secrets(&mut self) {
@@ -394,6 +413,7 @@ impl App {
             (None, View::Folder(path)) => path.clone(),
             _ => String::new(),
         };
+        self.kind = conn.map(|c| c.kind).unwrap_or_default();
         self.name = conn.map(|c| c.name.clone()).unwrap_or_default();
         self.address = conn.map(|c| c.address.clone()).unwrap_or_default();
         self.username = conn.map(|c| c.username.clone()).unwrap_or_default();
@@ -405,11 +425,25 @@ impl App {
 
     fn editor(&mut self, ui: &mut egui::Ui) {
         ui.heading(if self.editing.is_some() { "Edit connection" } else { "Add connection" });
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            caption(ui, "Type");
+            ui.horizontal(|ui| {
+                for k in [Kind::Rdp, Kind::Ssh, Kind::Web] {
+                    ui.selectable_value(&mut self.kind, k, k.label());
+                }
+            });
+        });
         let r = field(ui, "Name", &mut self.name, false);
         if std::mem::take(&mut self.focus_field) {
             r.request_focus();
         }
-        field(ui, "Address", &mut self.address, false);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            caption(ui, if self.kind == Kind::Web { "URL" } else { "Address" });
+            let hint = if self.kind == Kind::Web { "https://..." } else { "host or host:port" };
+            ui.add(text_edit(&mut self.address).hint_text(hint).desired_width(f32::INFINITY));
+        });
         field(ui, "Username", &mut self.username, false);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -453,17 +487,21 @@ impl App {
     }
 
     fn save(&mut self) {
-        if let Err(e) = validate(&self.name, &self.address) {
+        if let Err(e) = validate(self.kind, &self.name, &self.address) {
             self.editor_error = Some(e);
             return;
         }
+        if !self.visible_kinds.contains(&self.kind) {
+            // Otherwise the connection just created would not show up.
+            self.set_visible_kinds(toggle_kind(&self.visible_kinds, self.kind));
+        }
         let (name, address, username, folder) = (self.name.clone(), self.address.clone(), self.username.clone(), self.folder.clone());
         let cmd = match self.editing.clone() {
-            None => Cmd::AddLocal { name, address, username, password: std::mem::take(&mut self.password), folder },
+            None => Cmd::AddLocal { kind: self.kind, name, address, username, password: std::mem::take(&mut self.password), folder },
             Some(id) => {
                 let typed = take_opt(&mut self.password);
                 let password = if self.clear_password { Some(String::new()) } else { typed };
-                Cmd::UpdateLocal { id, name, address, username, password, folder }
+                Cmd::UpdateLocal { id, kind: self.kind, name, address, username, password, folder }
             }
         };
         self.send(cmd);
@@ -658,11 +696,11 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::Source;
+    use crate::connection::{Kind, Source};
 
     #[test]
     fn filter_matches_name_address_username_case_insensitive() {
-        let c = |n: &str, a: &str, u: &str| Connection { id: n.into(), source: Source::Local, name: n.into(), address: a.into(), username: u.into(), folder: String::new(), description: String::new(), last_used: None };
+        let c = |n: &str, a: &str, u: &str| Connection { id: n.into(), source: Source::Local, name: n.into(), address: a.into(), username: u.into(), folder: String::new(), description: String::new(), kind: Kind::Rdp, last_used: None };
         let all = vec![c("Server A", "10.0.0.3", "alice"), c("Other", "srv2", "admin")];
         assert_eq!(filter(&all, "SERVER").len(), 1);
         assert_eq!(filter(&all, "0.0.3").len(), 1);

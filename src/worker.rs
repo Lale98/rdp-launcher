@@ -14,13 +14,13 @@ use pgp::composed::SignedSecretKey;
 use pgp::types::Password;
 
 use crate::config::{Config, PassboltConfig, Protection, ThemeChoice};
-use crate::connection::{key, Connection, Source};
+use crate::connection::{key, Connection, Kind, Source};
 use crate::data_dir;
 use crate::local::{in_folder, Cipher, Library, LocalStore};
 use crate::passbolt::{check_passphrase, read_key, PbError, PbResult, Session};
 use crate::rdp::{self, launch};
 use crate::vault::{delete_secret, load_secret, save_secret, MasterKey};
-use crate::R;
+use crate::{ssh, web, R};
 
 // No `Debug` on purpose: several variants hold passwords.
 pub enum Cmd {
@@ -28,14 +28,14 @@ pub enum Cmd {
     Unlock { master_password: Option<String>, passbolt_passphrase: Option<String> },
     Mfa { code: String },
     Refresh,
-    /// Starts mstsc, or brings the connection's open session to the front.
+    /// Starts the connection by kind (mstsc, ssh, browser), or brings an open RDP session to the front.
     Connect { id: String, source: Source },
     /// Closes the mstsc session started for the connection `key`.
     Disconnect { key: String },
     /// The encrypted notes of a Passbolt resource.
     Notes { id: String },
-    AddLocal { name: String, address: String, username: String, password: String, folder: String },
-    UpdateLocal { id: String, name: String, address: String, username: String, password: Option<String>, folder: String },
+    AddLocal { kind: Kind, name: String, address: String, username: String, password: String, folder: String },
+    UpdateLocal { id: String, kind: Kind, name: String, address: String, username: String, password: Option<String>, folder: String },
     DeleteLocal { id: String },
     CreateFolder { path: String },
     RenameFolder { from: String, to: String },
@@ -44,6 +44,9 @@ pub enum Cmd {
     ConnectPassbolt { url: String, key_path: String, passphrase: String },
     DisconnectPassbolt,
     SetTheme(ThemeChoice),
+    CopyPassword { id: String, source: Source },
+    SetVisibleKinds(Vec<Kind>),
+    SetPanels(bool, bool),
     Lock,
 }
 
@@ -237,12 +240,13 @@ impl Worker {
                 }
                 Ok(())
             }
+            Cmd::CopyPassword { id, source } => self.copy_password(&id, source),
             Cmd::Notes { id } => self.notes(&id),
-            Cmd::AddLocal { name, address, username, password, folder } => {
-                self.store().and_then(|s| s.add(&name, &address, &username, &password, &folder).map_err(fail)).and_then(|_| self.saved())
+            Cmd::AddLocal { kind, name, address, username, password, folder } => {
+                self.store().and_then(|s| s.add(kind, &name, &address, &username, &password, &folder).map_err(fail)).and_then(|_| self.saved())
             }
-            Cmd::UpdateLocal { id, name, address, username, password, folder } => {
-                self.store().and_then(|s| s.update(&id, &name, &address, &username, password.as_deref(), &folder).map_err(fail)).and_then(|_| self.saved())
+            Cmd::UpdateLocal { id, kind, name, address, username, password, folder } => {
+                self.store().and_then(|s| s.update(&id, kind, &name, &address, &username, password.as_deref(), &folder).map_err(fail)).and_then(|_| self.saved())
             }
             Cmd::CreateFolder { path } => self.folder_store().and_then(|s| s.create_folder(&path).map_err(fail)).and_then(|_| self.folders_changed("Folder created")),
             Cmd::RenameFolder { from, to } => self.rename_folder(&from, &to),
@@ -257,6 +261,8 @@ impl Worker {
             Cmd::ConnectPassbolt { url, key_path, passphrase } => self.connect_passbolt(&url, &key_path, &passphrase),
             Cmd::DisconnectPassbolt => self.disconnect_passbolt(),
             Cmd::SetTheme(theme) => self.set_theme(theme),
+            Cmd::SetVisibleKinds(kinds) => self.set_visible_kinds(kinds),
+            Cmd::SetPanels(left, right) => self.set_panels((left, right)),
             Cmd::Lock => {
                 self.lock();
                 Ok(())
@@ -399,13 +405,13 @@ impl Worker {
     fn passbolt_login(&mut self) -> Res {
         let (Some(session), Some(pw)) = (self.session.as_mut(), self.passphrase.as_ref()) else { return Err(fail("Passbolt is locked")) };
         session.login(pw)?;
-        self.passbolt_conns = session.list_rdp(pw)?;
+        self.passbolt_conns = session.list(pw)?;
         Ok(())
     }
 
     fn passbolt_list(&mut self) -> Res {
         let (Some(session), Some(pw)) = (self.session.as_mut(), self.passphrase.as_ref()) else { return Err(fail("Passbolt is locked")) };
-        self.passbolt_conns = session.list_rdp(pw)?;
+        self.passbolt_conns = session.list(pw)?;
         Ok(())
     }
 
@@ -464,27 +470,58 @@ impl Worker {
             self.emit(Event::Status(msg.into()));
             return Ok(());
         }
-        let options = self.config.as_ref().map(|c| c.rdp_options.clone()).ok_or_else(|| fail("Not set up"))?;
-        let (conn, password) = match source {
-            Source::Local => {
-                let store = self.store()?;
-                let conn = store.list().map_err(fail)?.into_iter().find(|c| c.id == id).ok_or_else(|| fail("Connection not found"))?;
-                (conn, store.password(id).map_err(fail)?)
+        let (rdp_options, ssh_options) = self.config.as_ref().map(|c| (c.rdp_options.clone(), c.ssh_options.clone())).ok_or_else(|| fail("Not set up"))?;
+        let (conn, password) = self.credentials(id, source)?;
+        let status = match conn.kind {
+            Kind::Rdp => {
+                let child = launch(&conn.address, &conn.username, password.as_deref(), &rdp_options).map_err(fail)?;
+                self.track(conn.key(), child);
+                format!("Connection started: {}", conn.name)
             }
-            Source::Passbolt => {
-                let conn = self.passbolt_conns.iter().find(|c| c.id == id).cloned().ok_or_else(|| fail("Connection not found"))?;
-                let (Some(session), Some(pw)) = (self.session.as_mut(), self.passphrase.as_ref()) else { return Err(fail("Passbolt is locked")) };
-                (conn, session.password(id, pw)?)
+            Kind::Ssh => {
+                ssh::launch(&conn.name, &conn.address, &conn.username, password.as_deref(), &ssh_options).map_err(fail)?;
+                format!("SSH session started: {}", conn.name)
+            }
+            Kind::Web => {
+                web::open(&conn.address).map_err(fail)?;
+                match password.as_deref() {
+                    Some(p) => {
+                        web::copy_secret(p).map_err(fail)?;
+                        format!("Opened {}, password copied for 30 s", conn.name)
+                    }
+                    None => format!("Opened {}", conn.name),
+                }
             }
         };
-        let child = launch(&conn.address, &conn.username, password.as_deref(), &options).map_err(fail)?;
-        self.track(conn.key(), child);
         if let Some(store) = &self.store {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let _ = store.touch(&conn.key(), now); // the launch worked: a failed "recent" write is not worth an error
             self.send_connections();
         }
-        self.emit(Event::Status(format!("Connection started: {}", conn.name)));
+        self.emit(Event::Status(status));
+        Ok(())
+    }
+
+    /// The connection and its saved password (if any), from the local store or Passbolt.
+    fn credentials(&mut self, id: &str, source: Source) -> PbResult<(Connection, Option<String>)> {
+        match source {
+            Source::Local => {
+                let store = self.store()?;
+                let conn = store.list().map_err(fail)?.into_iter().find(|c| c.id == id).ok_or_else(|| fail("Connection not found"))?;
+                Ok((conn, store.password(id).map_err(fail)?))
+            }
+            Source::Passbolt => {
+                let conn = self.passbolt_conns.iter().find(|c| c.id == id).cloned().ok_or_else(|| fail("Connection not found"))?;
+                let (Some(session), Some(pw)) = (self.session.as_mut(), self.passphrase.as_ref()) else { return Err(fail("Passbolt is locked")) };
+                Ok((conn, session.password(id, pw)?))
+            }
+        }
+    }
+
+    fn copy_password(&mut self, id: &str, source: Source) -> Res {
+        let (_, password) = self.credentials(id, source)?;
+        web::copy_secret(&password.ok_or_else(|| fail("No password saved"))?).map_err(fail)?;
+        self.emit(Event::Status("Password copied for 30 s".into()));
         Ok(())
     }
 
@@ -549,6 +586,22 @@ impl Worker {
         Ok(())
     }
 
+    fn set_visible_kinds(&mut self, kinds: Vec<Kind>) -> Res {
+        let mut config = self.config.clone().ok_or_else(|| fail("Not set up"))?;
+        config.visible_kinds = kinds;
+        config.save(&config_path()).map_err(fail)?;
+        self.config = Some(config);
+        Ok(())
+    }
+
+    fn set_panels(&mut self, panels: (bool, bool)) -> Res {
+        let mut config = self.config.clone().ok_or_else(|| fail("Not set up"))?;
+        config.panels = panels;
+        config.save(&config_path()).map_err(fail)?;
+        self.config = Some(config);
+        Ok(())
+    }
+
     /// Drops the master key (with the store) and the Passbolt passphrase; the session cookies stay.
     /// A DPAPI store holds no key, so it stays open.
     fn lock(&mut self) {
@@ -569,9 +622,10 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::Kind;
 
     fn conn(id: &str, source: Source, name: &str) -> Connection {
-        Connection { id: id.into(), source, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: String::new(), description: String::new(), last_used: None }
+        Connection { id: id.into(), source, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: String::new(), description: String::new(), kind: Kind::Rdp, last_used: None }
     }
 
     #[test]

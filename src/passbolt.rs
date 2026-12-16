@@ -1,4 +1,4 @@
-// Passbolt client: GPGAuth login, TOTP MFA, rdp:// resources, secret decryption.
+// Passbolt client: GPGAuth login, TOTP MFA, rdp/ssh/http(s) resources, secret decryption.
 // Ported from the spike verified against a real Passbolt 5.18 server.
 // Never put passwords, passphrases, tokens, cookies or secret plaintext in errors or output.
 
@@ -14,8 +14,7 @@ use reqwest::cookie::{CookieStore, Jar};
 use reqwest::Url;
 use serde_json::{json, Value};
 
-use crate::connection::{Connection, Source};
-use crate::rdp::parse_rdp_uri;
+use crate::connection::{parse_uri, Connection, Kind, Source};
 
 /// Not an `std::error::Error` on purpose: it would conflict with the blanket `From<E: Error>` below.
 pub enum PbError {
@@ -59,19 +58,28 @@ pub fn decode_token_header(raw: &str) -> String {
     }
 }
 
-/// Builds a connection from decrypted (v5) or plain (v4) resource metadata; `None` without an rdp:// URI.
+/// Builds a connection from decrypted (v5) or plain (v4) resource metadata; `None` without a usable URI.
+/// With several URIs the kind wins in the order rdp > ssh > web. A user embedded in an ssh URI fills in
+/// `username` only when the resource has none.
 pub fn to_connection(id: &str, meta: &Value) -> Option<Connection> {
     let uris: Vec<&str> = match meta.get("uris").and_then(Value::as_array) {
         Some(list) => list.iter().filter_map(Value::as_str).collect(),
         None => meta["uri"].as_str().into_iter().collect(),
     };
-    let address = uris.into_iter().find_map(parse_rdp_uri)?;
+    let rank = |k: Kind| match k {
+        Kind::Rdp => 0,
+        Kind::Ssh => 1,
+        Kind::Web => 2,
+    };
+    let (kind, address, uri_user) = uris.into_iter().filter_map(parse_uri).min_by_key(|(k, ..)| rank(*k))?;
+    let username = Some(meta["username"].as_str().unwrap_or("")).filter(|u| !u.is_empty()).map(String::from).or(uri_user).unwrap_or_default();
     Some(Connection {
         id: id.into(),
         source: Source::Passbolt,
+        kind,
         name: meta["name"].as_str().unwrap_or("?").into(),
         address,
-        username: meta["username"].as_str().unwrap_or("").into(),
+        username,
         folder: String::new(),
         description: meta["description"].as_str().unwrap_or("").into(),
         last_used: None,
@@ -248,7 +256,7 @@ impl Session {
         Ok(body["body"].clone())
     }
 
-    pub fn list_rdp(&mut self, pw: &Password) -> PbResult<Vec<Connection>> {
+    pub fn list(&mut self, pw: &Password) -> PbResult<Vec<Connection>> {
         let resources = self.get("/resources.json", pw)?;
         let Some(resources) = resources.as_array() else { return fail("/resources.json body is not an array") };
         // Folders are optional: if the request fails, connections are listed in the root.
@@ -334,7 +342,7 @@ mod tests {
     use pgp::composed::{KeyType, SecretKeyParamsBuilder};
 
     use super::*;
-    use crate::connection::{Connection, Source};
+    use crate::connection::{Connection, Kind, Source};
 
     #[test]
     fn decodes_php_urlencoded_armor() {
@@ -353,11 +361,18 @@ mod tests {
     #[test]
     fn to_connection_v4_and_v5_shapes() {
         let v4 = json!({"name": "Server A", "username": "alice", "uri": "rdp://10.0.0.3"});
-        assert_eq!(to_connection("1", &v4), Some(Connection { id: "1".into(), source: Source::Passbolt, name: "Server A".into(), address: "10.0.0.3".into(), username: "alice".into(), folder: String::new(), description: String::new(), last_used: None }));
+        assert_eq!(to_connection("1", &v4), Some(Connection { id: "1".into(), source: Source::Passbolt, kind: Kind::Rdp, name: "Server A".into(), address: "10.0.0.3".into(), username: "alice".into(), folder: String::new(), description: String::new(), last_used: None }));
         let v5 = json!({"name": "SQL", "uris": ["https://x.example.com", "RDP://sql:3390"], "description": "VPN first"});
         let c = to_connection("2", &v5).unwrap();
         assert_eq!((c.address.as_str(), c.username.as_str(), c.description.as_str()), ("sql:3390", "", "VPN first"));
-        assert_eq!(to_connection("3", &json!({"name": "Web", "uri": "https://web.example.com"})), None);
+        let web = to_connection("3", &json!({"name": "Web", "uri": "https://web.example.com"})).unwrap();
+        assert_eq!((web.kind, web.address.as_str()), (Kind::Web, "https://web.example.com"));
+        assert_eq!(c.kind, Kind::Rdp); // rdp wins over the earlier https URI
+        let ssh = to_connection("4", &json!({"name": "S", "username": "", "uri": "ssh://root@srv"})).unwrap();
+        assert_eq!((ssh.kind, ssh.address.as_str(), ssh.username.as_str()), (Kind::Ssh, "srv", "root"));
+        let ssh = to_connection("5", &json!({"name": "S", "username": "alice", "uri": "ssh://root@srv"})).unwrap();
+        assert_eq!(ssh.username, "alice");
+        assert_eq!(to_connection("6", &json!({"name": "N", "uri": "grafana.example.com"})), None);
     }
 
     #[test]

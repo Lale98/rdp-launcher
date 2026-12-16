@@ -5,12 +5,14 @@ use egui_extras::{Column, TableBuilder};
 
 use super::theme::*;
 use super::{filter, App};
-use crate::connection::{Connection, Source};
+use crate::connection::{Connection, Kind, Source};
 use crate::local::{in_folder, normalize_folder};
 use crate::worker::Cmd;
 
 const RECENT_LIMIT: usize = 10;
 const ROW_HEIGHT: f32 = 40.0;
+const SIDEBAR_WIDTH: f32 = 220.0;
+const SIDEBAR_MARGIN: Margin = Margin { left: 8, right: 8, top: 12, bottom: 8 };
 
 #[derive(Clone, PartialEq)]
 pub enum View {
@@ -54,6 +56,7 @@ enum RowAction {
     Connect(String),
     Disconnect(String),
     Edit(String),
+    CopyPassword(String),
     Delete(String),
     Move(String, String),
 }
@@ -76,20 +79,31 @@ fn sort_key(c: &Connection, col: SortCol) -> String {
     }
 }
 
-/// The rows to show. A search ignores the selected view; Recent is the 10 most recently launched.
-pub fn visible<'a>(conns: &'a [Connection], view: &View, query: &str, sort: Option<(SortCol, bool)>) -> Vec<&'a Connection> {
+/// Toggles a kind in the visible set, keeping the order Rdp, Ssh, Web. The last visible kind stays on.
+pub fn toggle_kind(kinds: &[Kind], k: Kind) -> Vec<Kind> {
+    if kinds.contains(&k) && kinds.len() == 1 {
+        return kinds.to_vec();
+    }
+    [Kind::Rdp, Kind::Ssh, Kind::Web].into_iter().filter(|x| (kinds.contains(x)) != (*x == k)).collect()
+}
+
+/// The rows to show, of the visible kinds only. A search ignores the selected view; Recent is the 10 most recently launched.
+pub fn visible<'a>(conns: &'a [Connection], view: &View, query: &str, sort: Option<(SortCol, bool)>, kinds: &[Kind]) -> Vec<&'a Connection> {
     let mut rows: Vec<&Connection> = if !query.trim().is_empty() {
-        filter(conns, query)
+        let mut found = filter(conns, query);
+        found.retain(|c| kinds.contains(&c.kind));
+        found
     } else {
+        let shown = conns.iter().filter(|c| kinds.contains(&c.kind));
         match view {
-            View::All => conns.iter().collect(),
+            View::All => shown.collect(),
             View::Recent => {
-                let mut recent: Vec<_> = conns.iter().filter(|c| c.last_used.is_some()).collect();
+                let mut recent: Vec<_> = shown.filter(|c| c.last_used.is_some()).collect();
                 recent.sort_by(|a, b| b.last_used.cmp(&a.last_used));
                 recent.truncate(RECENT_LIMIT);
                 recent
             }
-            View::Folder(path) => conns.iter().filter(|c| in_folder(&c.folder, path)).collect(),
+            View::Folder(path) => shown.filter(|c| in_folder(&c.folder, path)).collect(),
         }
     };
     if let Some((col, asc)) = sort {
@@ -164,6 +178,16 @@ fn nav_row(ui: &mut Ui, n: Nav) -> (Response, bool) {
     (if elided { resp.on_hover_text(n.label) } else { resp }, toggled)
 }
 
+/// A 32 px icon of the closed sidebar, painted like a `nav_row`. Hovering the rail opens the sidebar over it, so it takes no clicks.
+fn rail_icon(ui: &mut Ui, cp: char, selected: bool) {
+    let t = tok(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+    if selected {
+        ui.painter().rect_filled(rect, 6, t.brand_subtle);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, cp.to_string(), FontId::new(16.0, icons()), if selected { t.brand_icon } else { t.muted });
+}
+
 fn sort_header(ui: &mut Ui, label: &str, col: SortCol, sort: &mut Option<(SortCol, bool)>) {
     let t = tok(ui);
     let text = RichText::new(label).size(12.0).color(t.muted);
@@ -178,6 +202,50 @@ fn sort_header(ui: &mut Ui, label: &str, col: SortCol, sort: &mut Option<(SortCo
             _ => Some((col, true)),
         };
     }
+}
+
+/// A type filter chip. On: tinted with a check mark. Off: outlined, no check, muted text.
+fn kind_chip(ui: &mut Ui, label: &str, on: bool) -> Response {
+    let t = tok(ui);
+    let color = if on { t.brand_icon } else { t.muted };
+    let galley = ui.painter().layout_no_wrap(label.into(), FontId::new(12.0, semibold()), color);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0 + galley.size().x, 24.0), Sense::click());
+    let p = ui.painter();
+    if on {
+        let toward = if ui.visuals().dark_mode { egui::Color32::WHITE } else { egui::Color32::BLACK };
+        p.rect_filled(rect, 12, if resp.hovered() { t.brand_subtle.lerp_to_gamma(toward, 0.06) } else { t.brand_subtle });
+        let (x, y) = (rect.left() + 11.0, rect.center().y);
+        p.add(egui::Shape::line(vec![pos2(x - 3.5, y), pos2(x - 1.0, y + 2.5), pos2(x + 3.5, y - 2.5)], Stroke::new(1.5, color)));
+    } else {
+        p.rect_stroke(rect, 12, Stroke::new(1.0, t.hairline), StrokeKind::Inside);
+        if resp.hovered() {
+            p.rect_filled(rect.shrink(1.0), 12, t.raised);
+        }
+    }
+    p.galley(pos2(rect.left() + if on { 20.0 } else { 12.0 }, rect.center().y - galley.size().y / 2.0), galley, egui::Color32::PLACEHOLDER);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
+    resp
+}
+
+/// The type tag in front of a row's name: icon and label on a tint of the type's color.
+fn kind_tag(ui: &mut Ui, kind: Kind) {
+    let t = tok(ui);
+    let (glyph, i) = match kind {
+        Kind::Rdp => (MONITOR, 0),
+        Kind::Ssh => (TERMINAL, 1),
+        Kind::Web => (GLOBE, 2),
+    };
+    let (fg, bg) = t.tags[i];
+    let p = ui.painter();
+    let icon = p.layout_no_wrap(glyph.to_string(), FontId::new(11.0, icons()), fg);
+    let text = p.layout_no_wrap(kind.label().into(), FontId::new(11.0, semibold()), fg);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(25.0 + text.size().x, 20.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 10, bg);
+    // Centered on the drawn glyphs, not the line boxes: Lucide and Inter sit at different heights in their lines.
+    let cy = rect.center().y;
+    p.galley(pos2(rect.left() + 12.0 - icon.mesh_bounds.center().x, cy - icon.mesh_bounds.center().y), icon, egui::Color32::PLACEHOLDER);
+    p.galley(pos2(rect.left() + 19.0, cy - text.mesh_bounds.center().y), text, egui::Color32::PLACEHOLDER);
 }
 
 /// A raised row above the table (Passbolt prompt, delete confirmation).
@@ -196,12 +264,13 @@ fn bar(ui: &mut Ui, small: bool, add_contents: impl FnOnce(&mut Ui)) {
 struct Tree<'a> {
     folders: &'a [String],
     conns: &'a [Connection],
+    kinds: &'a [Kind],
     view: &'a View,
     actions: &'a mut Vec<TreeAction>,
 }
 
 fn folder_row(ui: &mut Ui, t: &mut Tree, path: &str, depth: usize, chevron: Option<bool>) -> bool {
-    let count = t.conns.iter().filter(|c| in_folder(&c.folder, path)).count();
+    let count = t.conns.iter().filter(|c| t.kinds.contains(&c.kind) && in_folder(&c.folder, path)).count();
     let selected = *t.view == View::Folder(path.into());
     let (resp, toggled) = nav_row(ui, Nav { icon: FOLDER, label: leaf_of(path), count: Some(count), selected, depth, chevron: Some(chevron) });
     if let Some(key) = drop_target(ui, &resp) {
@@ -254,73 +323,127 @@ impl App {
         let search_id = Id::unique("search");
         let mut go_refresh = false;
         let mut go_settings = false;
+        let mut kind_click: Option<Kind> = None;
+        let panels = (self.left_open, self.right_open);
 
         if self.folder_dialog.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
             self.focus_field = true;
         }
+        let (mut toggle_left, mut toggle_right) = if self.folder_dialog.is_none() {
+            let shortcut = |key| egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+            ctx.input_mut(|i| (i.consume_shortcut(&shortcut(Key::B)), i.consume_shortcut(&shortcut(Key::I))))
+        } else {
+            (false, false)
+        };
 
         let mut tree_actions: Vec<TreeAction> = vec![];
-        let recent_count = self.conns.iter().filter(|c| c.last_used.is_some()).count().min(RECENT_LIMIT);
-        egui::Panel::left("folders")
-            .resizable(true)
-            .default_size(220.0)
-            .size_range(180.0..=320.0)
-            .frame(Frame::new().fill(t.side).inner_margin(Margin { left: 8, right: 8, top: 12, bottom: 8 }))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0; // 32 px rows on a 34 px pitch
-                ui.add_enabled_ui(enabled, |ui| {
-                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        if nav_row(ui, Nav { icon: SETTINGS, label: "Settings", count: None, selected: false, depth: 0, chevron: None }).0.clicked() {
-                            go_settings = true;
-                        }
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(8.0);
-                                    let (mark, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                                    ui.painter().rect_filled(mark, 5, t.primary);
-                                    ui.painter().text(mark.center(), Align2::CENTER_CENTER, MONITOR.to_string(), FontId::new(12.0, icons()), t.canvas);
-                                    ui.label(semi("rdp-launcher").size(14.0));
-                                });
-                                ui.add_space(14.0);
-                                if nav_row(ui, Nav { icon: CLOCK, label: "Recent", count: Some(recent_count), selected: self.view == View::Recent, depth: 0, chevron: None }).0.clicked() {
-                                    tree_actions.push(TreeAction::Select(View::Recent));
-                                }
-                                let all = nav_row(ui, Nav { icon: LIST, label: "All connections", count: Some(self.conns.len()), selected: self.view == View::All, depth: 0, chevron: None }).0;
-                                if let Some(key) = drop_target(ui, &all) {
-                                    tree_actions.push(TreeAction::Drop(key, String::new()));
-                                }
-                                if all.clicked() {
-                                    tree_actions.push(TreeAction::Select(View::All));
-                                }
-                                ui.add_space(14.0);
-                                ui.scope(|ui| {
-                                    ui.spacing_mut().interact_size.y = 20.0;
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
-                                        ui.label(RichText::new("Folders").size(12.0).color(t.muted));
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.add_space(4.0);
-                                            if icon_button(ui, FOLDER_PLUS, 20.0, 14.0).on_hover_text("New folder").clicked() {
-                                                tree_actions.push(TreeAction::New(String::new()));
-                                            }
-                                        });
-                                    });
-                                });
-                                ui.add_space(4.0);
-                                let mut tree = Tree { folders: &self.folders, conns: &self.conns, view: &self.view, actions: &mut tree_actions };
-                                tree_level(ui, &mut tree, "", 0);
+        let kinds = self.visible_kinds.clone();
+        let of_kind = |c: &&Connection| kinds.contains(&c.kind);
+        let recent_count = self.conns.iter().filter(of_kind).filter(|c| c.last_used.is_some()).count().min(RECENT_LIMIT);
+        let all_count = self.conns.iter().filter(of_kind).count();
+        // A local copy: the panel closures borrow `self` too.
+        let mut left_open = self.left_open;
+        // The expanded sidebar: in its panel, or over the table while the closed one is hovered.
+        let mut sidebar_contents = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 2.0; // 32 px rows on a 34 px pitch
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    if nav_row(ui, Nav { icon: SETTINGS, label: "Settings", count: None, selected: false, depth: 0, chevron: None }).0.clicked() {
+                        go_settings = true;
+                    }
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            let (mark, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                            ui.painter().rect_filled(mark, 5, t.primary);
+                            ui.painter().text(mark.center(), Align2::CENTER_CENTER, MONITOR.to_string(), FontId::new(12.0, icons()), t.canvas);
+                            ui.label(semi("rdp-launcher").size(14.0));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                toggle_left |= icon_button(ui, PANEL_LEFT, 24.0, 14.0).on_hover_text(if self.left_open { "Hide sidebar (Ctrl+B)" } else { "Keep sidebar open (Ctrl+B)" }).clicked();
                             });
+                        });
+                        ui.add_space(14.0);
+                        if nav_row(ui, Nav { icon: CLOCK, label: "Recent", count: Some(recent_count), selected: self.view == View::Recent, depth: 0, chevron: None }).0.clicked() {
+                            tree_actions.push(TreeAction::Select(View::Recent));
+                        }
+                        let all = nav_row(ui, Nav { icon: LIST, label: "All connections", count: Some(all_count), selected: self.view == View::All, depth: 0, chevron: None }).0;
+                        if let Some(key) = drop_target(ui, &all) {
+                            tree_actions.push(TreeAction::Drop(key, String::new()));
+                        }
+                        if all.clicked() {
+                            tree_actions.push(TreeAction::Select(View::All));
+                        }
+                        ui.add_space(14.0);
+                        ui.scope(|ui| {
+                            ui.spacing_mut().interact_size.y = 20.0;
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Folders").size(12.0).color(t.muted));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(4.0);
+                                    if icon_button(ui, FOLDER_PLUS, 20.0, 14.0).on_hover_text("New folder").clicked() {
+                                        tree_actions.push(TreeAction::New(String::new()));
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(4.0);
+                        // Only the folders scroll: name, Recent, All and Settings stay in view.
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                            let mut tree = Tree { folders: &self.folders, conns: &self.conns, kinds: &self.visible_kinds, view: &self.view, actions: &mut tree_actions };
+                            tree_level(ui, &mut tree, "", 0);
                         });
                     });
                 });
             });
+        };
+        let sidebar = egui::Panel::left("folders")
+            .resizable(true)
+            .default_size(SIDEBAR_WIDTH)
+            .size_range(180.0..=320.0)
+            .frame(Frame::new().fill(t.side).inner_margin(SIDEBAR_MARGIN));
+        let rail = egui::Panel::left("folders_rail").resizable(true).exact_size(48.0).frame(Frame::new().fill(t.side).inner_margin(Margin::same(8)));
+        let shown = egui::Panel::show_switched(ui, &mut left_open, rail, sidebar, |ui, expanded| {
+            if expanded {
+                sidebar_contents(ui);
+                return;
+            }
+            // Closed, the sidebar keeps its views as icons.
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                rail_icon(ui, SETTINGS, false);
+                ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                    rail_icon(ui, PANEL_LEFT, false);
+                    ui.add_space(14.0);
+                    rail_icon(ui, CLOCK, self.view == View::Recent);
+                    rail_icon(ui, LIST, self.view == View::All);
+                    rail_icon(ui, FOLDER, matches!(self.view, View::Folder(_)));
+                });
+            });
+        });
+        // Peek: hovering the closed sidebar opens it over the table, leaving it closes it again.
+        // A menu opened from it, or a connection dragged onto it, keeps it open.
+        let rail_rect = shown.response.rect;
+        let peek_rect = Rect::from_min_size(rail_rect.min, Vec2::new(SIDEBAR_WIDTH, rail_rect.height()));
+        let pointer = ctx.pointer_hover_pos();
+        let over = |r: Rect| pointer.is_some_and(|p| r.contains(p));
+        self.peek = !left_open && !self.working && (over(rail_rect) || (self.peek && (over(peek_rect) || egui::Popup::is_any_open(&ctx))));
+        if self.peek {
+            egui::Area::new(Id::unique("sidebar_peek")).order(egui::Order::Foreground).fixed_pos(peek_rect.min).show(&ctx, |ui| {
+                Frame::new().fill(t.side).inner_margin(SIDEBAR_MARGIN).shadow(ui.visuals().popup_shadow).show(ui, |ui| {
+                    ui.set_width(SIDEBAR_WIDTH - f32::from(SIDEBAR_MARGIN.left + SIDEBAR_MARGIN.right));
+                    ui.set_height(peek_rect.height() - f32::from(SIDEBAR_MARGIN.top + SIDEBAR_MARGIN.bottom));
+                    sidebar_contents(ui);
+                });
+            });
+        }
+        self.left_open = left_open;
 
         // The sidebar runs the full height; the top bar sits over the table only.
         egui::Panel::top("topbar").show_separator_line(false).frame(Frame::new().fill(t.canvas).inner_margin(Margin::symmetric(20, 12))).show(ui, |ui| {
             ui.add_enabled_ui(enabled, |ui| {
                 ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 250.0).clamp(160.0, 360.0);
+                    let width = (ui.available_width() - 470.0).clamp(160.0, 360.0);
                     let r = ui.add(
                         text_edit(&mut self.search)
                             .id(search_id)
@@ -339,7 +462,15 @@ impl App {
                     keycap(&mut key_ui, "Ctrl F", t.secondary, t.control);
                     // Local connections are secondary: no button here, only Ctrl+N and Settings.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        toggle_right = icon_button(ui, PANEL_RIGHT, 32.0, 16.0).on_hover_text(if self.right_open { "Hide details (Ctrl+I)" } else { "Show details (Ctrl+I)" }).clicked();
                         go_refresh = icon_button(ui, REFRESH, 32.0, 16.0).on_hover_text("Refresh (F5)").clicked();
+                        ui.add_space(4.0);
+                        // Right to left: reads RDP, SSH, Web.
+                        for k in [Kind::Web, Kind::Ssh, Kind::Rdp] {
+                            if kind_chip(ui, k.label(), self.visible_kinds.contains(&k)).on_hover_text(format!("Show {} connections", k.label())).clicked() {
+                                kind_click = Some(k);
+                            }
+                        }
                     });
                 });
             });
@@ -347,8 +478,14 @@ impl App {
         if go_refresh {
             self.send(Cmd::Refresh);
         }
+        self.left_open ^= toggle_left;
+        self.peek &= !self.left_open;
+        self.right_open ^= toggle_right;
+        if let Some(k) = kind_click {
+            self.set_visible_kinds(toggle_kind(&self.visible_kinds, k));
+        }
 
-        let rows: Vec<Connection> = visible(&self.conns, &self.view, &self.search, self.sort).into_iter().cloned().collect();
+        let rows: Vec<Connection> = visible(&self.conns, &self.view, &self.search, self.sort, &self.visible_kinds).into_iter().cloned().collect();
         self.shown = rows.len();
         let mut sel = rows.iter().position(|c| Some(c.key()) == self.selected_key).unwrap_or(0);
         self.selected_key = rows.get(sel).map(Connection::key);
@@ -356,12 +493,14 @@ impl App {
         // Declared before the table, so it shows last frame's selection: a change repaints at the end.
         let detail_key = self.selected_key.clone();
         if let Some(c) = rows.get(sel) {
+            let mut right_open = self.right_open;
             egui::Panel::right("details")
                 .resizable(true)
                 .default_size(240.0)
                 .size_range(200.0..=400.0)
                 .frame(Frame::new().fill(t.side).inner_margin(Margin::same(16)))
-                .show(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.details(ui, c)));
+                .show_collapsible(ui, &mut right_open, |ui| ui.add_enabled_ui(enabled, |ui| self.details(ui, c)));
+            self.right_open = right_open;
         }
 
         let mut row_action: Option<RowAction> = None;
@@ -427,18 +566,26 @@ impl App {
 
                 if rows.is_empty() {
                     let none_yet = self.conns.is_empty();
-                    let text = if none_yet && self.passbolt_url.is_none() {
-                        "No connections yet. Connect Passbolt to load them."
+                    let searching = !self.search.trim().is_empty();
+                    // `rows` is empty here, so everything the current view would show with all kinds is hidden by the chips.
+                    let hidden = visible(&self.conns, &self.view, &self.search, None, &[Kind::Rdp, Kind::Ssh, Kind::Web]).len();
+                    let plural = if hidden == 1 { "" } else { "s" };
+                    let text: String = if none_yet && self.passbolt_url.is_none() {
+                        "No connections yet. Connect Passbolt to load them.".into()
                     } else if none_yet && self.unlock.1 {
-                        "Unlock Passbolt to load your connections."
+                        "Unlock Passbolt to load your connections.".into()
                     } else if none_yet {
-                        "No RDP connections in Passbolt yet."
-                    } else if !self.search.trim().is_empty() {
-                        "No matches."
+                        "No connections in Passbolt yet.".into()
+                    } else if hidden > 0 && searching {
+                        format!("No matches. {hidden} result{plural} hidden by type filter.")
+                    } else if hidden > 0 {
+                        format!("{hidden} connection{plural} hidden by type filter.")
+                    } else if searching {
+                        "No matches.".into()
                     } else if matches!(self.view, View::Folder(_)) {
-                        "This folder is empty. Drag connections here."
+                        "This folder is empty. Drag connections here.".into()
                     } else {
-                        "No recent connections yet."
+                        "No recent connections yet.".into()
                     };
                     let offer_settings = none_yet && self.passbolt_url.is_none();
                     let below = if offer_settings { 80.0 } else { 20.0 };
@@ -471,9 +618,26 @@ impl App {
         if self.selected_key != detail_key {
             ctx.request_repaint();
         }
+        // Toggled by a button or by dragging an edge: either way, stored. No reply on success.
+        if panels != (self.left_open, self.right_open) {
+            let _ = self.tx.send(Cmd::SetPanels(self.left_open, self.right_open));
+            ctx.request_repaint(); // a row click opens the details after they were drawn
+        }
     }
 
     /// The right panel: the selected connection's fields, the Passbolt description and, on request, its notes.
+    /// Local connections open the editor; Passbolt ones open the resource in the Passbolt web app.
+    fn edit(&mut self, c: &Connection) {
+        if c.source == Source::Local {
+            self.open_editor(Some(c));
+        } else if let Some(base) = &self.passbolt_url {
+            let url = format!("{}/app/passwords/view/{}", base.trim_end_matches('/'), c.id);
+            if let Err(e) = crate::web::open(&url) {
+                self.status = Some((format!("Could not open Passbolt: {e}"), true));
+            }
+        }
+    }
+
     fn details(&mut self, ui: &mut Ui, c: &Connection) {
         let t = tok(ui);
         if self.notes.as_ref().is_some_and(|(k, _)| *k != c.key()) {
@@ -482,14 +646,47 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.add(egui::Label::new(semi(&c.name).size(16.0).color(t.primary)).wrap());
+            let local = c.source == Source::Local;
+            // A labeled ghost button: a bare pencil next to the name read as "rename".
+            let (cp, label) = if local { (PENCIL, "Edit connection") } else { (EXTERNAL_LINK, "Open in Passbolt") };
+            let edit = ui.add_enabled(
+                local || self.passbolt_url.is_some(),
+                Button::new((icon(cp, 14.0, t.secondary), RichText::new(label).color(t.secondary))).frame(false),
+            );
+            if edit.clicked() {
+                self.edit(c);
+            }
             let item = |ui: &mut Ui, label: &str, value: &str| {
                 ui.add_space(8.0);
                 ui.label(RichText::new(label).size(12.0).color(t.muted));
                 ui.add(egui::Label::new(RichText::new(value).color(t.primary)).wrap().selectable(true));
             };
+            // A value with a copy button at the end of its line; true when the button was clicked.
+            let item_copy = |ui: &mut Ui, label: &str, value: RichText, hint: &str| -> bool {
+                ui.add_space(8.0);
+                ui.label(RichText::new(label).size(12.0).color(t.muted));
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 28.0).max(40.0);
+                    ui.allocate_ui_with_layout(Vec2::new(width, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(value.color(t.primary)).truncate());
+                    });
+                    icon_button(ui, COPY, 24.0, 14.0).on_hover_text(hint).clicked()
+                })
+                .inner
+            };
+            item(ui, "Type", c.kind.label());
             item(ui, "Address", &c.address);
-            if !c.username.is_empty() {
+            let web = c.kind == Kind::Web;
+            if web && !c.username.is_empty() {
+                if item_copy(ui, "User", RichText::new(&c.username), "Copy username") {
+                    ui.ctx().copy_text(c.username.clone());
+                    self.status = Some(("Username copied".into(), false));
+                }
+            } else if !c.username.is_empty() {
                 item(ui, "User", &c.username);
+            }
+            if web && item_copy(ui, "Password", RichText::new("••••••••"), "Copy password (cleared after 30 s)") {
+                self.send(Cmd::CopyPassword { id: c.id.clone(), source: c.source });
             }
             // Spaced separators let a long path wrap between folders instead of inside a name.
             item(ui, "Folder", &if c.folder.is_empty() { "(root)".into() } else { c.folder.replace('/', " / ") });
@@ -520,6 +717,7 @@ impl App {
         let mut selected = sel;
         let folders = &self.folders;
         let open_keys = &self.open;
+        let passbolt_on = self.passbolt_url.is_some();
         // Start widths as shares of the space left after Source, so every column fits at the minimum window size.
         let share = (ui.available_width() - 100.0 - ui.spacing().item_spacing.x * 4.0).max(300.0);
         let parts: &[f32] = if show_folder { &[0.34, 0.24, 0.18, 0.24] } else { &[0.44, 0.32, 0.24] };
@@ -559,6 +757,7 @@ impl App {
                     row.set_selected(i == selected);
                     row.col(|ui| {
                         plain(ui);
+                        kind_tag(ui, c.kind);
                         if open {
                             ui.label(icon(MONITOR, 14.0, t.success)).on_hover_text("Session open");
                         }
@@ -595,6 +794,9 @@ impl App {
                     if resp.clicked() || resp.secondary_clicked() {
                         selected = i;
                     }
+                    if resp.clicked() {
+                        self.right_open = true; // a closed details panel comes back on a row click
+                    }
                     if resp.double_clicked() {
                         *action = Some(RowAction::Connect(c.key()));
                     }
@@ -609,9 +811,19 @@ impl App {
                             ui.close();
                         }
                         let local = c.source == Source::Local;
-                        if ui.add_enabled(local, item(PENCIL, "Edit")).clicked() {
+                        if ui.add_enabled(local || passbolt_on, if local { item(PENCIL, "Edit") } else { item(EXTERNAL_LINK, "Open in Passbolt") }).clicked() {
                             *action = Some(RowAction::Edit(c.key()));
                             ui.close();
+                        }
+                        if c.kind == Kind::Web {
+                            if ui.add_enabled(!c.username.is_empty(), item(COPY, "Copy username")).clicked() {
+                                ui.ctx().copy_text(c.username.clone());
+                                ui.close();
+                            }
+                            if ui.add(item(COPY, "Copy password")).clicked() {
+                                *action = Some(RowAction::CopyPassword(c.key()));
+                                ui.close();
+                            }
                         }
                         ui.menu_button((icon(FOLDER_INPUT, 14.0, t.muted), "Move to folder"), |ui| {
                             for target in std::iter::once(&String::new()).chain(folders.iter()) {
@@ -674,8 +886,13 @@ impl App {
             }
             RowAction::Disconnect(key) => self.send(Cmd::Disconnect { key }),
             RowAction::Edit(key) => {
+                if let Some(c) = find(&key).cloned() {
+                    self.edit(&c);
+                }
+            }
+            RowAction::CopyPassword(key) => {
                 if let Some(c) = find(&key) {
-                    self.open_editor(Some(c));
+                    self.send(Cmd::CopyPassword { id: c.id.clone(), source: c.source });
                 }
             }
             RowAction::Delete(key) => {
@@ -752,21 +969,43 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::Kind;
 
     fn conn(name: &str, folder: &str, last_used: Option<u64>) -> Connection {
-        Connection { id: name.into(), source: Source::Local, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: folder.into(), description: String::new(), last_used }
+        Connection { id: name.into(), source: Source::Local, name: name.into(), address: "10.0.0.1".into(), username: "alice".into(), folder: folder.into(), description: String::new(), kind: Kind::Rdp, last_used }
     }
 
     #[test]
     fn visible_by_view_search_and_sort() {
+        const ALL: &[Kind] = &[Kind::Rdp, Kind::Ssh, Kind::Web];
         let all: Vec<_> = (0..12).map(|i| conn(&format!("c{i:02}"), if i < 3 { "A/B" } else { "" }, Some(100 + i))).chain([conn("never", "A", None), conn("AB", "AB", None)]).collect();
         let names = |v: Vec<&Connection>| v.into_iter().map(|c| c.name.clone()).collect::<Vec<_>>();
-        let recent = names(visible(&all, &View::Recent, "", None));
+        let recent = names(visible(&all, &View::Recent, "", None, ALL));
         assert_eq!((recent.len(), recent[0].as_str(), recent[9].as_str()), (10, "c11", "c02"));
-        assert_eq!(names(visible(&all, &View::Folder("A".into()), "", None)), ["c00", "c01", "c02", "never"]);
-        assert_eq!(names(visible(&all, &View::Folder("A".into()), "never", None)), ["never"].map(String::from)); // search is global
-        assert_eq!(names(visible(&all, &View::Folder("A/B".into()), "ab", None)), ["AB"]);
-        let desc = names(visible(&all, &View::Folder("A".into()), "", Some((SortCol::Name, false))));
+        assert_eq!(names(visible(&all, &View::Folder("A".into()), "", None, ALL)), ["c00", "c01", "c02", "never"]);
+        assert_eq!(names(visible(&all, &View::Folder("A".into()), "never", None, ALL)), ["never"].map(String::from)); // search is global
+        assert_eq!(names(visible(&all, &View::Folder("A/B".into()), "ab", None, ALL)), ["AB"]);
+        let desc = names(visible(&all, &View::Folder("A".into()), "", Some((SortCol::Name, false)), ALL));
         assert_eq!(desc[0], "never");
+    }
+
+    #[test]
+    fn toggle_kind_keeps_one() {
+        assert_eq!(toggle_kind(&[Kind::Rdp, Kind::Ssh], Kind::Web), vec![Kind::Rdp, Kind::Ssh, Kind::Web]);
+        assert_eq!(toggle_kind(&[Kind::Rdp, Kind::Ssh], Kind::Rdp), vec![Kind::Ssh]);
+        assert_eq!(toggle_kind(&[Kind::Ssh], Kind::Ssh), vec![Kind::Ssh]);
+        assert_eq!(toggle_kind(&[Kind::Web, Kind::Rdp], Kind::Ssh), vec![Kind::Rdp, Kind::Ssh, Kind::Web]);
+    }
+
+    #[test]
+    fn visible_filters_by_kind_in_views_search_and_recent() {
+        let mk = |name: &str, kind, last_used| Connection { kind, ..conn(name, "", last_used) };
+        let all = vec![mk("r", Kind::Rdp, None), mk("s", Kind::Ssh, None), mk("w", Kind::Web, Some(5))];
+        let names = |v: Vec<&Connection>| v.into_iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let kinds = [Kind::Rdp, Kind::Ssh];
+        assert_eq!(names(visible(&all, &View::All, "", None, &kinds)), ["r", "s"]);
+        assert!(visible(&all, &View::All, "w", None, &kinds).is_empty());
+        assert!(visible(&all, &View::Recent, "", None, &kinds).is_empty());
+        assert_eq!(names(visible(&all, &View::Recent, "", None, &[Kind::Web])), ["w"]);
     }
 }

@@ -11,15 +11,6 @@ use windows::core::BOOL;
 use crate::vault;
 use crate::R;
 
-/// `rdp://host[:port][/]` -> `host[:port]`; `None` for other schemes or an empty host.
-pub fn parse_rdp_uri(uri: &str) -> Option<String> {
-    let uri = uri.trim();
-    let (scheme, rest) = uri.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
-    let valid = !host.is_empty() && !host.contains(|c: char| c.is_control() || c.is_whitespace());
-    (scheme.eq_ignore_ascii_case("rdp") && valid).then(|| host.to_string())
-}
-
 /// Rejects characters that would inject extra lines into the `.rdp` file.
 fn validate_fields(address: &str, username: &str) -> Result<(), &'static str> {
     if address.contains(|c: char| c.is_control() || c.is_whitespace()) {
@@ -124,17 +115,6 @@ pub fn close(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_rdp_uri_cases() {
-        assert_eq!(parse_rdp_uri("rdp://10.0.0.3"), Some("10.0.0.3".into()));
-        assert_eq!(parse_rdp_uri(" RDP://Host:3390/ "), Some("Host:3390".into()));
-        assert_eq!(parse_rdp_uri("https://host"), None);
-        assert_eq!(parse_rdp_uri("rdp://"), None);
-        assert_eq!(parse_rdp_uri("rdp://host\r\nx"), None);
-        assert_eq!(parse_rdp_uri("rdp://host/path?x=1"), Some("host".into()));
-        assert_eq!(parse_rdp_uri("rdp://ho st"), None);
-    }
 
     #[test]
     fn build_rdp_contains_fixed_lines_then_options() {

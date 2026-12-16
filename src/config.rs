@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+
+use crate::connection::Kind;
 use std::io::{Error, ErrorKind};
 use std::path::Path;
 
@@ -32,6 +34,26 @@ pub struct Config {
     /// Missing in files written before the setting existed.
     #[serde(default)]
     pub theme: ThemeChoice,
+    #[serde(default = "default_visible_kinds", deserialize_with = "lenient_kinds")]
+    pub visible_kinds: Vec<Kind>,
+    #[serde(default)]
+    pub ssh_options: Vec<String>,
+    /// Main screen side panels open: (folders, details).
+    #[serde(default = "both_open")]
+    pub panels: (bool, bool),
+}
+
+fn both_open() -> (bool, bool) {
+    (true, true)
+}
+
+fn default_visible_kinds() -> Vec<Kind> {
+    vec![Kind::Rdp, Kind::Ssh]
+}
+
+/// An unreadable value (unknown kind, wrong type) falls back to the default instead of failing the whole file.
+fn lenient_kinds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Kind>, D::Error> {
+    Ok(toml::Value::deserialize(d).ok().and_then(|v| v.try_into().ok()).unwrap_or_else(default_visible_kinds))
 }
 
 impl Config {
@@ -43,13 +65,23 @@ impl Config {
                 .to_vec(),
             passbolt: None,
             theme: ThemeChoice::System,
+            visible_kinds: default_visible_kinds(),
+            ssh_options: Vec::new(),
+            panels: both_open(),
         }
     }
 
     /// `Ok(None)` when the file does not exist; a parse error is `InvalidData`.
     pub fn load(path: &Path) -> std::io::Result<Option<Config>> {
         match std::fs::read_to_string(path) {
-            Ok(s) => toml::from_str(&s).map(Some).map_err(|e| Error::new(ErrorKind::InvalidData, e)),
+            Ok(s) => toml::from_str::<Config>(&s)
+                .map(|mut c| {
+                    if c.visible_kinds.is_empty() {
+                        c.visible_kinds = default_visible_kinds();
+                    }
+                    Some(c)
+                })
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -87,6 +119,21 @@ mod tests {
     fn config_without_theme_defaults_to_system() {
         let c: Config = toml::from_str("local_protection = \"dpapi\"\nrdp_options = []\n").unwrap();
         assert_eq!(c.theme, ThemeChoice::System);
+    }
+
+    #[test]
+    fn config_without_kinds_gets_defaults_and_empty_kinds_normalize() {
+        let c: Config = toml::from_str("local_protection = \"dpapi\"\nrdp_options = []\n").unwrap();
+        assert_eq!((c.visible_kinds, c.ssh_options, c.panels), (vec![Kind::Rdp, Kind::Ssh], Vec::<String>::new(), (true, true)));
+        let path = std::env::temp_dir().join("rdp-launcher-empty-kinds-test.toml");
+        std::fs::write(&path, "local_protection = \"dpapi\"\nrdp_options = []\nvisible_kinds = []\n").unwrap();
+        assert_eq!(Config::load(&path).unwrap().unwrap().visible_kinds, vec![Kind::Rdp, Kind::Ssh]);
+        for bad in ["[\"vnc\"]", "\"rdp\"", "[\"RDP\"]"] {
+            std::fs::write(&path, format!("local_protection = \"master\"\nrdp_options = []\nvisible_kinds = {bad}\n")).unwrap();
+            let c = Config::load(&path).unwrap().unwrap();
+            assert_eq!((c.visible_kinds, c.local_protection), (vec![Kind::Rdp, Kind::Ssh], Protection::Master));
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
