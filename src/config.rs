@@ -47,8 +47,9 @@ fn both_open() -> (bool, bool) {
     (true, true)
 }
 
+/// No type selected: every connection shows.
 fn default_visible_kinds() -> Vec<Kind> {
-    vec![Kind::Rdp, Kind::Ssh]
+    Vec::new()
 }
 
 /// An unreadable value (unknown kind, wrong type) falls back to the default instead of failing the whole file.
@@ -75,12 +76,7 @@ impl Config {
     pub fn load(path: &Path) -> std::io::Result<Option<Config>> {
         match std::fs::read_to_string(path) {
             Ok(s) => toml::from_str::<Config>(&s)
-                .map(|mut c| {
-                    if c.visible_kinds.is_empty() {
-                        c.visible_kinds = default_visible_kinds();
-                    }
-                    Some(c)
-                })
+                .map(Some)
                 .map_err(|e| Error::new(ErrorKind::InvalidData, e)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -122,16 +118,16 @@ mod tests {
     }
 
     #[test]
-    fn config_without_kinds_gets_defaults_and_empty_kinds_normalize() {
+    fn config_kinds_default_to_none_and_saved_ones_stay() {
         let c: Config = toml::from_str("local_protection = \"dpapi\"\nrdp_options = []\n").unwrap();
-        assert_eq!((c.visible_kinds, c.ssh_options, c.panels), (vec![Kind::Rdp, Kind::Ssh], Vec::<String>::new(), (true, true)));
+        assert_eq!((c.visible_kinds, c.ssh_options, c.panels), (Vec::<Kind>::new(), Vec::<String>::new(), (true, true)));
         let path = std::env::temp_dir().join("rdp-launcher-empty-kinds-test.toml");
-        std::fs::write(&path, "local_protection = \"dpapi\"\nrdp_options = []\nvisible_kinds = []\n").unwrap();
+        std::fs::write(&path, "local_protection = \"dpapi\"\nrdp_options = []\nvisible_kinds = [\"rdp\", \"ssh\"]\n").unwrap();
         assert_eq!(Config::load(&path).unwrap().unwrap().visible_kinds, vec![Kind::Rdp, Kind::Ssh]);
         for bad in ["[\"vnc\"]", "\"rdp\"", "[\"RDP\"]"] {
             std::fs::write(&path, format!("local_protection = \"master\"\nrdp_options = []\nvisible_kinds = {bad}\n")).unwrap();
             let c = Config::load(&path).unwrap().unwrap();
-            assert_eq!((c.visible_kinds, c.local_protection), (vec![Kind::Rdp, Kind::Ssh], Protection::Master));
+            assert_eq!((c.visible_kinds, c.local_protection), (Vec::<Kind>::new(), Protection::Master));
         }
         std::fs::remove_file(&path).unwrap();
     }

@@ -58,10 +58,10 @@ pub fn decode_token_header(raw: &str) -> String {
     }
 }
 
-/// Builds a connection from decrypted (v5) or plain (v4) resource metadata; `None` without a usable URI.
-/// With several URIs the kind wins in the order rdp > ssh > web. A user embedded in an ssh URI fills in
-/// `username` only when the resource has none.
-pub fn to_connection(id: &str, meta: &Value) -> Option<Connection> {
+/// Builds a connection from decrypted (v5) or plain (v4) resource metadata. Without a usable URI it is
+/// `Kind::Other`, with its first URI as the address. With several URIs the kind wins in the order
+/// rdp > ssh > web. A user embedded in an ssh URI fills in `username` only when the resource has none.
+pub fn to_connection(id: &str, meta: &Value) -> Connection {
     let uris: Vec<&str> = match meta.get("uris").and_then(Value::as_array) {
         Some(list) => list.iter().filter_map(Value::as_str).collect(),
         None => meta["uri"].as_str().into_iter().collect(),
@@ -70,10 +70,12 @@ pub fn to_connection(id: &str, meta: &Value) -> Option<Connection> {
         Kind::Rdp => 0,
         Kind::Ssh => 1,
         Kind::Web => 2,
+        Kind::Other => 3,
     };
-    let (kind, address, uri_user) = uris.into_iter().filter_map(parse_uri).min_by_key(|(k, ..)| rank(*k))?;
+    let other = || (Kind::Other, uris.first().map_or("", |u| u.trim()).to_string(), None);
+    let (kind, address, uri_user) = uris.iter().copied().filter_map(parse_uri).min_by_key(|(k, ..)| rank(*k)).unwrap_or_else(other);
     let username = Some(meta["username"].as_str().unwrap_or("")).filter(|u| !u.is_empty()).map(String::from).or(uri_user).unwrap_or_default();
-    Some(Connection {
+    Connection {
         id: id.into(),
         source: Source::Passbolt,
         kind,
@@ -83,7 +85,7 @@ pub fn to_connection(id: &str, meta: &Value) -> Option<Connection> {
         folder: String::new(),
         description: meta["description"].as_str().unwrap_or("").into(),
         last_used: None,
-    })
+    }
 }
 
 /// The `description` of a JSON secret (v4 "password-and-description", v5 "v5-default"). A bare-string secret
@@ -267,10 +269,11 @@ impl Session {
         for res in resources {
             // A resource that fails is skipped; the others stay usable.
             match self.resource_meta(res, &mut shared_key, pw) {
-                Ok(meta) => out.extend(to_connection(res["id"].as_str().unwrap_or_default(), &meta).map(|mut c| {
+                Ok(meta) => {
+                    let mut c = to_connection(res["id"].as_str().unwrap_or_default(), &meta);
                     c.folder = res["folder_parent_id"].as_str().and_then(|f| paths.get(f)).cloned().unwrap_or_default();
-                    c
-                })),
+                    out.push(c);
+                }
                 Err(e) => first_err = first_err.or(Some(e)),
             }
         }
@@ -361,18 +364,21 @@ mod tests {
     #[test]
     fn to_connection_v4_and_v5_shapes() {
         let v4 = json!({"name": "Server A", "username": "alice", "uri": "rdp://10.0.0.3"});
-        assert_eq!(to_connection("1", &v4), Some(Connection { id: "1".into(), source: Source::Passbolt, kind: Kind::Rdp, name: "Server A".into(), address: "10.0.0.3".into(), username: "alice".into(), folder: String::new(), description: String::new(), last_used: None }));
+        assert_eq!(to_connection("1", &v4), Connection { id: "1".into(), source: Source::Passbolt, kind: Kind::Rdp, name: "Server A".into(), address: "10.0.0.3".into(), username: "alice".into(), folder: String::new(), description: String::new(), last_used: None });
         let v5 = json!({"name": "SQL", "uris": ["https://x.example.com", "RDP://sql:3390"], "description": "VPN first"});
-        let c = to_connection("2", &v5).unwrap();
+        let c = to_connection("2", &v5);
         assert_eq!((c.address.as_str(), c.username.as_str(), c.description.as_str()), ("sql:3390", "", "VPN first"));
-        let web = to_connection("3", &json!({"name": "Web", "uri": "https://web.example.com"})).unwrap();
+        let web = to_connection("3", &json!({"name": "Web", "uri": "https://web.example.com"}));
         assert_eq!((web.kind, web.address.as_str()), (Kind::Web, "https://web.example.com"));
         assert_eq!(c.kind, Kind::Rdp); // rdp wins over the earlier https URI
-        let ssh = to_connection("4", &json!({"name": "S", "username": "", "uri": "ssh://root@srv"})).unwrap();
+        let ssh = to_connection("4", &json!({"name": "S", "username": "", "uri": "ssh://root@srv"}));
         assert_eq!((ssh.kind, ssh.address.as_str(), ssh.username.as_str()), (Kind::Ssh, "srv", "root"));
-        let ssh = to_connection("5", &json!({"name": "S", "username": "alice", "uri": "ssh://root@srv"})).unwrap();
+        let ssh = to_connection("5", &json!({"name": "S", "username": "alice", "uri": "ssh://root@srv"}));
         assert_eq!(ssh.username, "alice");
-        assert_eq!(to_connection("6", &json!({"name": "N", "uri": "grafana.example.com"})), None);
+        let other = to_connection("6", &json!({"name": "N", "username": "bob", "uri": " grafana.example.com "}));
+        assert_eq!((other.kind, other.address.as_str(), other.username.as_str()), (Kind::Other, "grafana.example.com", "bob"));
+        let bare = to_connection("7", &json!({"name": "DB password"}));
+        assert_eq!((bare.kind, bare.address.as_str()), (Kind::Other, ""));
     }
 
     #[test]

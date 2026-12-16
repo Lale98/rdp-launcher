@@ -13,6 +13,8 @@ pub enum Kind {
     Rdp,
     Ssh,
     Web,
+    /// A Passbolt resource with no rdp, ssh or http(s) URI: it opens nothing, its password can be copied.
+    Other,
 }
 
 impl Kind {
@@ -21,6 +23,7 @@ impl Kind {
             Kind::Rdp => "RDP",
             Kind::Ssh => "SSH",
             Kind::Web => "Web",
+            Kind::Other => "Other",
         }
     }
 }

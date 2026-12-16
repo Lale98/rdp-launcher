@@ -46,6 +46,7 @@ pub const TERMINAL: char = '\u{e181}';
 pub const GLOBE: char = '\u{e0e8}';
 pub const COPY: char = '\u{e09e}';
 pub const EXTERNAL_LINK: char = '\u{e0b9}';
+pub const KEY: char = '\u{e0fd}';
 pub const PANEL_LEFT: char = '\u{e12a}';
 pub const PANEL_RIGHT: char = '\u{e431}';
 
@@ -75,8 +76,8 @@ pub struct Tok {
     pub brand_icon: Color32,
     /// The "Local" source dot.
     pub success: Color32,
-    /// Row type tags (text, fill) for RDP, SSH and Web: 5.6:1 or more.
-    pub tags: [(Color32, Color32); 3],
+    /// Row type tags (text, fill) for RDP, SSH, Web and the neutral Other: 5.6:1 or more.
+    pub tags: [(Color32, Color32); 4],
     /// Keycap colors on the primary button fill.
     pub kc_btn_fg: Color32,
     pub kc_btn_border: Color32,
@@ -108,7 +109,7 @@ static DARK: Tok = Tok {
     brand_subtle: rgb(0x262626),
     brand_icon: rgb(0xb4b4b4),
     success: rgb(0x3fa58a),
-    tags: [(rgb(0x9cc0ff), rgb(0x1c2840)), (rgb(0x86d4a8), rgb(0x183026)), (rgb(0xc6aaf5), rgb(0x2a2140))],
+    tags: [(rgb(0x9cc0ff), rgb(0x1c2840)), (rgb(0x86d4a8), rgb(0x183026)), (rgb(0xc6aaf5), rgb(0x2a2140)), (rgb(0xb4b4b4), rgb(0x262626))],
     kc_btn_fg: rgb(0x404040),
     kc_btn_border: rgb(0xb4b4b4),
 };
@@ -135,7 +136,7 @@ static LIGHT: Tok = Tok {
     brand_subtle: rgb(0xfff4e5), // bg-brand-subtle
     brand_icon: rgb(0x8f4d06),   // text-brand
     success: rgb(0x2e8b57),      // icon-step-done
-    tags: [(rgb(0x1d4ed8), rgb(0xe8f0fe)), (rgb(0x1e6b3a), rgb(0xe3f3e8)), (rgb(0x6b2fbf), rgb(0xf1ebfd))],
+    tags: [(rgb(0x1d4ed8), rgb(0xe8f0fe)), (rgb(0x1e6b3a), rgb(0xe3f3e8)), (rgb(0x6b2fbf), rgb(0xf1ebfd)), (rgb(0x4b5565), rgb(0xeef1f4))],
     kc_btn_fg: rgb(0xdde3ea),
     kc_btn_border: rgb(0xa5b0be),
 };

@@ -79,31 +79,33 @@ fn sort_key(c: &Connection, col: SortCol) -> String {
     }
 }
 
-/// Toggles a kind in the visible set, keeping the order Rdp, Ssh, Web. The last visible kind stays on.
+/// Toggles a kind in the type filter, keeping the order Rdp, Ssh, Web, Other. An empty filter shows everything.
 pub fn toggle_kind(kinds: &[Kind], k: Kind) -> Vec<Kind> {
-    if kinds.contains(&k) && kinds.len() == 1 {
-        return kinds.to_vec();
-    }
-    [Kind::Rdp, Kind::Ssh, Kind::Web].into_iter().filter(|x| (kinds.contains(x)) != (*x == k)).collect()
+    [Kind::Rdp, Kind::Ssh, Kind::Web, Kind::Other].into_iter().filter(|x| (kinds.contains(x)) != (*x == k)).collect()
 }
 
-/// The rows to show, of the visible kinds only. A search ignores the selected view; Recent is the 10 most recently launched.
+/// Whether the type filter lets a kind through: no type selected shows every kind, Other included.
+pub fn shown(kinds: &[Kind], k: Kind) -> bool {
+    kinds.is_empty() || kinds.contains(&k)
+}
+
+/// The rows to show, of the filtered kinds only. A search ignores the selected view; Recent is the 10 most recently launched.
 pub fn visible<'a>(conns: &'a [Connection], view: &View, query: &str, sort: Option<(SortCol, bool)>, kinds: &[Kind]) -> Vec<&'a Connection> {
     let mut rows: Vec<&Connection> = if !query.trim().is_empty() {
         let mut found = filter(conns, query);
-        found.retain(|c| kinds.contains(&c.kind));
+        found.retain(|c| shown(kinds, c.kind));
         found
     } else {
-        let shown = conns.iter().filter(|c| kinds.contains(&c.kind));
+        let of_kind = conns.iter().filter(|c| shown(kinds, c.kind));
         match view {
-            View::All => shown.collect(),
+            View::All => of_kind.collect(),
             View::Recent => {
-                let mut recent: Vec<_> = shown.filter(|c| c.last_used.is_some()).collect();
+                let mut recent: Vec<_> = of_kind.filter(|c| c.last_used.is_some()).collect();
                 recent.sort_by(|a, b| b.last_used.cmp(&a.last_used));
                 recent.truncate(RECENT_LIMIT);
                 recent
             }
-            View::Folder(path) => shown.filter(|c| in_folder(&c.folder, path)).collect(),
+            View::Folder(path) => of_kind.filter(|c| in_folder(&c.folder, path)).collect(),
         }
     };
     if let Some((col, asc)) = sort {
@@ -204,37 +206,73 @@ fn sort_header(ui: &mut Ui, label: &str, col: SortCol, sort: &mut Option<(SortCo
     }
 }
 
-/// A type filter chip. On: tinted with a check mark. Off: outlined, no check, muted text.
-fn kind_chip(ui: &mut Ui, label: &str, on: bool) -> Response {
+/// The icon of a kind and its index in `Tok::tags`.
+fn kind_glyph(kind: Kind) -> (char, usize) {
+    match kind {
+        Kind::Rdp => (MONITOR, 0),
+        Kind::Ssh => (TERMINAL, 1),
+        Kind::Web => (GLOBE, 2),
+        Kind::Other => (KEY, 3),
+    }
+}
+
+/// The type filter: one segmented control, a segment per kind with its icon and count; the kinds on take their tag colors.
+/// Returns the clicked kind.
+fn kind_filter(ui: &mut Ui, on: &[Kind], counts: &[(Kind, usize)]) -> Option<Kind> {
     let t = tok(ui);
-    let color = if on { t.brand_icon } else { t.muted };
-    let galley = ui.painter().layout_no_wrap(label.into(), FontId::new(12.0, semibold()), color);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0 + galley.size().x, 24.0), Sense::click());
+    let dark = ui.visuals().dark_mode;
+    let (track, hover) = if dark { (t.side, t.raised) } else { (t.raised, t.active) };
     let p = ui.painter();
-    if on {
-        let toward = if ui.visuals().dark_mode { egui::Color32::WHITE } else { egui::Color32::BLACK };
-        p.rect_filled(rect, 12, if resp.hovered() { t.brand_subtle.lerp_to_gamma(toward, 0.06) } else { t.brand_subtle });
-        let (x, y) = (rect.left() + 11.0, rect.center().y);
-        p.add(egui::Shape::line(vec![pos2(x - 3.5, y), pos2(x - 1.0, y + 2.5), pos2(x + 3.5, y - 2.5)], Stroke::new(1.5, color)));
-    } else {
-        p.rect_stroke(rect, 12, Stroke::new(1.0, t.hairline), StrokeKind::Inside);
-        if resp.hovered() {
-            p.rect_filled(rect.shrink(1.0), 12, t.raised);
+    let segments: Vec<_> = counts
+        .iter()
+        .map(|&(k, n)| {
+            let label = p.layout_no_wrap(k.label().into(), FontId::new(12.0, semibold()), egui::Color32::PLACEHOLDER);
+            let count = p.layout_no_wrap(n.to_string(), FontId::new(12.0, FontFamily::Proportional), egui::Color32::PLACEHOLDER);
+            let width = 10.0 + 13.0 + 6.0 + label.size().x + 6.0 + count.size().x + 10.0;
+            (k, label, count, width)
+        })
+        .collect();
+    let width = segments.iter().map(|s| s.3 + 2.0).sum::<f32>() + 2.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    ui.painter().rect(rect, 8, track, Stroke::new(1.0, t.hairline), StrokeKind::Inside);
+    let mut x = rect.left() + 2.0;
+    let mut clicked = None;
+    for (k, label, count, w) in segments {
+        let seg = Rect::from_min_size(pos2(x, rect.top() + 2.0), Vec2::new(w, 24.0));
+        x += w + 2.0;
+        let resp = ui.interact(seg, ui.scope_id().with(("kind_filter", k.label())), Sense::click());
+        let sel = on.contains(&k);
+        let hot = resp.hovered();
+        let (glyph, i) = kind_glyph(k);
+        let p = ui.painter();
+        let (fg, bg) = t.tags[i];
+        if sel {
+            p.rect(seg, 6, bg, Stroke::new(1.0, fg.gamma_multiply(0.35)), StrokeKind::Inside);
+        } else if hot {
+            p.rect_filled(seg, 6, hover);
+        }
+        let text = if sel { fg } else if hot { t.secondary } else { t.muted };
+        let icon = p.layout_no_wrap(glyph.to_string(), FontId::new(13.0, icons()), text);
+        // Centered on the drawn glyphs, as in `kind_tag`.
+        let cy = seg.center().y;
+        let mut gx = seg.left() + 10.0;
+        p.galley(pos2(gx + 6.5 - icon.mesh_bounds.center().x, cy - icon.mesh_bounds.center().y), icon, egui::Color32::PLACEHOLDER);
+        gx += 13.0 + 6.0;
+        let lw = label.size().x;
+        p.galley(pos2(gx, cy - label.mesh_bounds.center().y), label, text);
+        p.galley(pos2(gx + lw + 6.0, cy - count.mesh_bounds.center().y), count, if sel { fg } else { t.muted });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, sel, k.label()));
+        if resp.on_hover_text(format!("Filter by {}", k.label())).clicked() {
+            clicked = Some(k);
         }
     }
-    p.galley(pos2(rect.left() + if on { 20.0 } else { 12.0 }, rect.center().y - galley.size().y / 2.0), galley, egui::Color32::PLACEHOLDER);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
-    resp
+    clicked
 }
 
 /// The type tag in front of a row's name: icon and label on a tint of the type's color.
 fn kind_tag(ui: &mut Ui, kind: Kind) {
     let t = tok(ui);
-    let (glyph, i) = match kind {
-        Kind::Rdp => (MONITOR, 0),
-        Kind::Ssh => (TERMINAL, 1),
-        Kind::Web => (GLOBE, 2),
-    };
+    let (glyph, i) = kind_glyph(kind);
     let (fg, bg) = t.tags[i];
     let p = ui.painter();
     let icon = p.layout_no_wrap(glyph.to_string(), FontId::new(11.0, icons()), fg);
@@ -270,7 +308,7 @@ struct Tree<'a> {
 }
 
 fn folder_row(ui: &mut Ui, t: &mut Tree, path: &str, depth: usize, chevron: Option<bool>) -> bool {
-    let count = t.conns.iter().filter(|c| t.kinds.contains(&c.kind) && in_folder(&c.folder, path)).count();
+    let count = t.conns.iter().filter(|c| shown(t.kinds, c.kind) && in_folder(&c.folder, path)).count();
     let selected = *t.view == View::Folder(path.into());
     let (resp, toggled) = nav_row(ui, Nav { icon: FOLDER, label: leaf_of(path), count: Some(count), selected, depth, chevron: Some(chevron) });
     if let Some(key) = drop_target(ui, &resp) {
@@ -324,6 +362,8 @@ impl App {
         let mut go_refresh = false;
         let mut go_settings = false;
         let mut kind_click: Option<Kind> = None;
+        // Per kind, the rows the current view and search would show with that kind on.
+        let kind_counts = [Kind::Rdp, Kind::Ssh, Kind::Web, Kind::Other].map(|k| (k, visible(&self.conns, &self.view, &self.search, None, &[k]).len()));
         let panels = (self.left_open, self.right_open);
 
         if self.folder_dialog.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
@@ -338,7 +378,7 @@ impl App {
 
         let mut tree_actions: Vec<TreeAction> = vec![];
         let kinds = self.visible_kinds.clone();
-        let of_kind = |c: &&Connection| kinds.contains(&c.kind);
+        let of_kind = |c: &&Connection| shown(&kinds, c.kind);
         let recent_count = self.conns.iter().filter(of_kind).filter(|c| c.last_used.is_some()).count().min(RECENT_LIMIT);
         let all_count = self.conns.iter().filter(of_kind).count();
         // A local copy: the panel closures borrow `self` too.
@@ -443,7 +483,7 @@ impl App {
         egui::Panel::top("topbar").show_separator_line(false).frame(Frame::new().fill(t.canvas).inner_margin(Margin::symmetric(20, 12))).show(ui, |ui| {
             ui.add_enabled_ui(enabled, |ui| {
                 ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 470.0).clamp(160.0, 360.0);
+                    let width = (ui.available_width() - 620.0).clamp(160.0, 360.0);
                     let r = ui.add(
                         text_edit(&mut self.search)
                             .id(search_id)
@@ -465,12 +505,7 @@ impl App {
                         toggle_right = icon_button(ui, PANEL_RIGHT, 32.0, 16.0).on_hover_text(if self.right_open { "Hide details (Ctrl+I)" } else { "Show details (Ctrl+I)" }).clicked();
                         go_refresh = icon_button(ui, REFRESH, 32.0, 16.0).on_hover_text("Refresh (F5)").clicked();
                         ui.add_space(4.0);
-                        // Right to left: reads RDP, SSH, Web.
-                        for k in [Kind::Web, Kind::Ssh, Kind::Rdp] {
-                            if kind_chip(ui, k.label(), self.visible_kinds.contains(&k)).on_hover_text(format!("Show {} connections", k.label())).clicked() {
-                                kind_click = Some(k);
-                            }
-                        }
+                        kind_click = kind_filter(ui, &self.visible_kinds, &kind_counts);
                     });
                 });
             });
@@ -568,7 +603,7 @@ impl App {
                     let none_yet = self.conns.is_empty();
                     let searching = !self.search.trim().is_empty();
                     // `rows` is empty here, so everything the current view would show with all kinds is hidden by the chips.
-                    let hidden = visible(&self.conns, &self.view, &self.search, None, &[Kind::Rdp, Kind::Ssh, Kind::Web]).len();
+                    let hidden = visible(&self.conns, &self.view, &self.search, None, &[]).len();
                     let plural = if hidden == 1 { "" } else { "s" };
                     let text: String = if none_yet && self.passbolt_url.is_none() {
                         "No connections yet. Connect Passbolt to load them.".into()
@@ -675,8 +710,11 @@ impl App {
                 .inner
             };
             item(ui, "Type", c.kind.label());
-            item(ui, "Address", &c.address);
-            let web = c.kind == Kind::Web;
+            if !c.address.is_empty() {
+                item(ui, "Address", &c.address); // an Other resource may have no URI
+            }
+            // Web and Other connections are used by copying their credentials.
+            let web = matches!(c.kind, Kind::Web | Kind::Other);
             if web && !c.username.is_empty() {
                 if item_copy(ui, "User", RichText::new(&c.username), "Copy username") {
                     ui.ctx().copy_text(c.username.clone());
@@ -802,7 +840,7 @@ impl App {
                     }
                     resp.context_menu(|ui| {
                         let item = |cp: char, label: &'static str| Button::new((icon(cp, 14.0, t.muted), label));
-                        if ui.add(item(LOG_IN, if open { "Switch to session" } else { "Connect" })).clicked() {
+                        if c.kind != Kind::Other && ui.add(item(LOG_IN, if open { "Switch to session" } else { "Connect" })).clicked() {
                             *action = Some(RowAction::Connect(c.key()));
                             ui.close();
                         }
@@ -815,7 +853,7 @@ impl App {
                             *action = Some(RowAction::Edit(c.key()));
                             ui.close();
                         }
-                        if c.kind == Kind::Web {
+                        if matches!(c.kind, Kind::Web | Kind::Other) {
                             if ui.add_enabled(!c.username.is_empty(), item(COPY, "Copy username")).clicked() {
                                 ui.ctx().copy_text(c.username.clone());
                                 ui.close();
@@ -988,10 +1026,11 @@ mod tests {
     }
 
     #[test]
-    fn toggle_kind_keeps_one() {
+    fn toggle_kind_keeps_order_and_can_empty() {
         assert_eq!(toggle_kind(&[Kind::Rdp, Kind::Ssh], Kind::Web), vec![Kind::Rdp, Kind::Ssh, Kind::Web]);
         assert_eq!(toggle_kind(&[Kind::Rdp, Kind::Ssh], Kind::Rdp), vec![Kind::Ssh]);
-        assert_eq!(toggle_kind(&[Kind::Ssh], Kind::Ssh), vec![Kind::Ssh]);
+        assert_eq!(toggle_kind(&[Kind::Ssh], Kind::Ssh), vec![]);
+        assert_eq!(toggle_kind(&[Kind::Other], Kind::Rdp), vec![Kind::Rdp, Kind::Other]);
         assert_eq!(toggle_kind(&[Kind::Web, Kind::Rdp], Kind::Ssh), vec![Kind::Rdp, Kind::Ssh, Kind::Web]);
     }
 
@@ -1005,5 +1044,11 @@ mod tests {
         assert!(visible(&all, &View::All, "w", None, &kinds).is_empty());
         assert!(visible(&all, &View::Recent, "", None, &kinds).is_empty());
         assert_eq!(names(visible(&all, &View::Recent, "", None, &[Kind::Web])), ["w"]);
+        // No type selected: everything, Other included; any selected type hides Other.
+        let all = [all, vec![mk("o", Kind::Other, None)]].concat();
+        assert_eq!(names(visible(&all, &View::All, "", None, &[])), ["r", "s", "w", "o"]);
+        assert_eq!(names(visible(&all, &View::All, "o", None, &[])), ["o"]);
+        assert_eq!(names(visible(&all, &View::All, "", None, &[Kind::Rdp, Kind::Ssh, Kind::Web])), ["r", "s", "w"]);
+        assert_eq!(names(visible(&all, &View::All, "", None, &[Kind::Other])), ["o"]);
     }
 }

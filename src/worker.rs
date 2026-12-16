@@ -492,6 +492,11 @@ impl Worker {
                     None => format!("Opened {}", conn.name),
                 }
             }
+            // Nothing to open: launching it copies its password, the one thing it is good for.
+            Kind::Other => {
+                web::copy_secret(&password.ok_or_else(|| fail("No password saved"))?).map_err(fail)?;
+                format!("Password of {} copied for 30 s", conn.name)
+            }
         };
         if let Some(store) = &self.store {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());

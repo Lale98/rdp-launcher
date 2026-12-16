@@ -491,7 +491,7 @@ impl App {
             self.editor_error = Some(e);
             return;
         }
-        if !self.visible_kinds.contains(&self.kind) {
+        if !list::shown(&self.visible_kinds, self.kind) {
             // Otherwise the connection just created would not show up.
             self.set_visible_kinds(toggle_kind(&self.visible_kinds, self.kind));
         }

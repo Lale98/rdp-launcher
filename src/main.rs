@@ -34,7 +34,7 @@ fn main() -> eframe::Result {
     let config = config::Config::load(&worker::config_path()).ok().flatten();
     let theme = config.as_ref().map(|c| c.theme).unwrap_or_default();
     let panels = config.as_ref().map_or((true, true), |c| c.panels);
-    let visible_kinds = config.map(|c| c.visible_kinds).unwrap_or_else(|| vec![connection::Kind::Rdp, connection::Kind::Ssh]);
+    let visible_kinds = config.map(|c| c.visible_kinds).unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default().with_title("rdp-launcher").with_inner_size([1120.0, 600.0]).with_min_inner_size([960.0, 420.0])
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("assets/icon.png is a valid PNG")),

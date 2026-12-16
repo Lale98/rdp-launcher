@@ -46,7 +46,7 @@ In the list: type to search all folders (name, address, username), click a colum
 
 ## Types
 
-Connections are of three types: **RDP**, **SSH** and **Web**. The toolbar has a chip for each; they filter the list, the search, **Recent** and the folder counts. RDP and SSH are on by default, at least one chip always stays on, and the choice is saved as `visible_kinds` in `config.toml`. The **Type** column shows the type of each row. Only RDP rows show the "session open" indicator.
+Connections are of three types: **RDP**, **SSH** and **Web**; any other Passbolt resource is of type **Other**. The toolbar has a chip for each type, **Other** included; they filter the list, the search, **Recent** and the folder counts. With no chip on, every connection shows; with some on, only those types show. The choice is saved as `visible_kinds` in `config.toml`. The **Type** column shows the type of each row. Only RDP rows show the "session open" indicator.
 
 ### SSH
 
@@ -79,8 +79,8 @@ The panel on the right shows the selected connection. For Passbolt rows it shows
 
 Open **Settings** (shown automatically at the first start) and enter the server URL, your private key file (`.asc`, exported from Passbolt; type the path or pick it with **Browse…**) and its passphrase. After connecting you can delete the `.asc` file: the key is stored encrypted by the app.
 
-- Resources are shown with source `Passbolt` when their URI is `rdp://host[:port]`, `ssh://[user@]host[:port]` or `http://` / `https://`. The resource username and password are used to connect; the user in an `ssh://` URI is used only when the resource username is empty.
-- With several URIs the first by priority wins: rdp, then ssh, then web. URIs without a scheme are ignored.
+- Every resource is shown with source `Passbolt`. A URI `rdp://host[:port]`, `ssh://[user@]host[:port]` or `http://` / `https://` sets its type; the resource username and password are used to connect; the user in an `ssh://` URI is used only when the resource username is empty.
+- With several URIs the first by priority wins: rdp, then ssh, then web. Without any of them (no URI, no scheme, another scheme) the resource is of type **Other**: it opens nothing, and launching it copies its password for 30 s.
 - If the server asks for a second factor, only **TOTP** (the 6-digit code) is supported. The device is remembered when the server allows it.
 - The server's key fingerprint is pinned when you connect: the check detects a server key change and the app then refuses to connect. Transport security relies on HTTPS (the URL must start with `https://`).
 - When Passbolt is connected, its passphrase is asked on a dedicated screen after each start and after each Windows lock (the passphrase is never stored). **Skip** shows the list with an inline prompt instead.
@@ -95,7 +95,7 @@ All app files live in `%APPDATA%\rdp-launcher` (`config.toml`, `connections.bin`
 
 - `local_protection`: `"dpapi"` or `"master"`, chosen at first start.
 - `[passbolt]` table (written by Settings): `url` and `server_fingerprint`.
-- `visible_kinds`: the types shown in the list, `["rdp", "ssh"]` by default (set by the toolbar chips; an empty list goes back to the default).
+- `visible_kinds`: the types shown in the list, set by the toolbar chips; empty by default, which shows every type.
 - `ssh_options`: extra arguments passed to `ssh`, none by default.
 - `rdp_options`: the lines are added as they are to every generated `.rdp` file:
 
