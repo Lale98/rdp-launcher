@@ -879,8 +879,6 @@ impl App {
             RowAction::Connect(key) => {
                 if let (None, Some(c)) = (&self.confirm_delete, find(&key)) {
                     self.send(Cmd::Connect { id: c.id.clone(), source: c.source });
-                    self.search.clear();
-                    self.selected_key = None;
                     self.focus_field = true;
                 }
             }
