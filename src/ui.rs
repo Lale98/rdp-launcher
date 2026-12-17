@@ -18,12 +18,12 @@ use crate::local::validate;
 use crate::lock::is_session_locked;
 use crate::worker::{spawn, Cmd, Event};
 
-/// Case-insensitive substring match on name, address and username; an empty query matches everything.
+/// Case-insensitive substring match on name, address, username and folder path; an empty query matches everything.
 pub fn filter<'a>(conns: &'a [Connection], query: &str) -> Vec<&'a Connection> {
     let q = query.trim().to_lowercase();
     conns
         .iter()
-        .filter(|c| [&c.name, &c.address, &c.username].iter().any(|f| f.to_lowercase().contains(&q)))
+        .filter(|c| [&c.name, &c.address, &c.username, &c.folder].iter().any(|f| f.to_lowercase().contains(&q)))
         .collect()
 }
 
@@ -98,6 +98,8 @@ pub struct App {
     shown: usize,
     selected_key: Option<String>,
     scroll_to_selected: bool,
+    /// Set by a click on a folder path: the tree opens the selected folder's parents and scrolls to it once.
+    reveal_folder: bool,
     confirm_delete: Option<(String, String)>,
     /// Decrypted Passbolt notes of the selected row: (connection key, text). Shown on request, cleared on lock.
     notes: Option<(String, String)>,
@@ -162,6 +164,7 @@ impl App {
             shown: 0,
             selected_key: None,
             scroll_to_selected: false,
+            reveal_folder: false,
             confirm_delete: None,
             notes: None,
             editing: None,
@@ -706,5 +709,8 @@ mod tests {
         assert_eq!(filter(&all, "0.0.3").len(), 1);
         assert_eq!(filter(&all, "admin")[0].name, "Other");
         assert_eq!(filter(&all, "").len(), 2);
+        let mut f = c("Db", "10.0.0.9", "sa");
+        f.folder = "Clienti/Acme".into();
+        assert_eq!(filter(&[f], "acme").len(), 1);
     }
 }

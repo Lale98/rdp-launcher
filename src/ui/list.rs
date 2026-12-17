@@ -59,6 +59,7 @@ enum RowAction {
     CopyPassword(String),
     Delete(String),
     Move(String, String),
+    OpenFolder(String),
 }
 
 fn parent_of(path: &str) -> &str {
@@ -305,12 +306,16 @@ struct Tree<'a> {
     kinds: &'a [Kind],
     view: &'a View,
     actions: &'a mut Vec<TreeAction>,
+    reveal: bool,
 }
 
 fn folder_row(ui: &mut Ui, t: &mut Tree, path: &str, depth: usize, chevron: Option<bool>) -> bool {
     let count = t.conns.iter().filter(|c| shown(t.kinds, c.kind) && in_folder(&c.folder, path)).count();
     let selected = *t.view == View::Folder(path.into());
     let (resp, toggled) = nav_row(ui, Nav { icon: FOLDER, label: leaf_of(path), count: Some(count), selected, depth, chevron: Some(chevron) });
+    if selected && t.reveal {
+        resp.scroll_to_me(Some(Align::Center));
+    }
     if let Some(key) = drop_target(ui, &resp) {
         t.actions.push(TreeAction::Drop(key, path.into()));
     }
@@ -340,6 +345,9 @@ fn tree_level(ui: &mut Ui, t: &mut Tree, parent: &str, depth: usize) {
         if folders.iter().any(|f| parent_of(f) == path.as_str()) {
             let id = ui.make_persistent_id(("folder", path));
             let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+            if t.reveal && matches!(t.view, View::Folder(v) if v != path && in_folder(v, path)) {
+                state.set_open(true);
+            }
             if folder_row(ui, t, path, depth, Some(state.is_open())) {
                 state.toggle(ui);
             }
@@ -430,7 +438,8 @@ impl App {
                         ui.add_space(4.0);
                         // Only the folders scroll: name, Recent, All and Settings stay in view.
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                            let mut tree = Tree { folders: &self.folders, conns: &self.conns, kinds: &self.visible_kinds, view: &self.view, actions: &mut tree_actions };
+                            let reveal = std::mem::take(&mut self.reveal_folder);
+                            let mut tree = Tree { folders: &self.folders, conns: &self.conns, kinds: &self.visible_kinds, view: &self.view, actions: &mut tree_actions, reveal };
                             tree_level(ui, &mut tree, "", 0);
                         });
                     });
@@ -645,6 +654,9 @@ impl App {
         self.drag_ghost(&ctx);
         if let Some(action) = row_action {
             self.apply_row_action(&rows, action);
+            if self.reveal_folder {
+                ctx.request_repaint(); // the tree is drawn before the table: it reveals the folder next frame
+            }
         }
         if go_settings {
             self.go(super::Screen::Settings);
@@ -812,7 +824,15 @@ impl App {
                     if show_folder {
                         row.col(|ui| {
                             plain(ui);
-                            ui.add(egui::Label::new(RichText::new(if c.folder.is_empty() { "(root)" } else { &c.folder }).color(t.secondary)).truncate());
+                            if c.folder.is_empty() {
+                                ui.add(egui::Label::new(RichText::new("(root)").color(t.secondary)).truncate());
+                            } else {
+                                let link = RichText::new(&c.folder).color(t.accent).underline();
+                                let r = ui.add(egui::Label::new(link).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.clicked() {
+                                    *action = Some(RowAction::OpenFolder(c.folder.clone()));
+                                }
+                            }
                         });
                     }
                     row.col(|ui| {
@@ -937,6 +957,10 @@ impl App {
                 }
             }
             RowAction::Move(key, folder) => self.move_key(&key, folder),
+            RowAction::OpenFolder(path) => {
+                self.apply_tree_actions(vec![TreeAction::Select(View::Folder(path))]);
+                self.reveal_folder = true;
+            }
         }
     }
 
