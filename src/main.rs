@@ -17,10 +17,13 @@ use std::path::PathBuf;
 
 pub type R<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// `%APPDATA%\rdp-launcher`, created if missing.
+/// `%APPDATA%\rdp-launcher` (macOS: `~/Library/Application Support/rdp-launcher`), created if missing.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("rdp-launcher");
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::home_dir().map(|home| home.join("Library/Application Support"));
+    let dir = base.unwrap_or_else(std::env::temp_dir).join("rdp-launcher");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

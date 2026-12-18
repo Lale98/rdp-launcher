@@ -2,11 +2,15 @@
 // npm, not a plain HTTP call: Nexus wants the credentials that npm keeps in .npmrc.
 // Any failure (no npm, offline, 401) is silent: the check is a hint, not a feature to report on.
 
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 
+#[cfg(windows)]
 const PACKAGE: &str = "@utility/rdp-launcher";
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The latest version, sent only when it is newer than this build.
@@ -20,14 +24,28 @@ pub fn spawn_check() -> Receiver<String> {
     rx
 }
 
+/// The npm package only holds the Windows exe: on macOS there is never an update to offer.
+#[cfg(target_os = "macos")]
+fn latest_version() -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
 fn latest_version() -> Option<String> {
     let out = Command::new("cmd").args(["/C", "npm", "view", PACKAGE, "version"]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
     let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !version.is_empty()).then_some(version)
 }
 
+/// Never called: `latest_version` finds no update on macOS.
+#[cfg(target_os = "macos")]
+pub fn start_update() -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// Starts a hidden PowerShell that waits for this process to exit, installs the latest version and opens the app again.
 /// The app is reopened even when npm fails; npm's output goes to `update.log` in the data folder.
+#[cfg(windows)]
 pub fn start_update() -> std::io::Result<()> {
     let quote = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
     let script = format!(

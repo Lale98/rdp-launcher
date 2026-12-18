@@ -3,7 +3,7 @@ name = "rdp-launcher"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Windows RDP launcher with local connections and optional Passbolt"
+description = "RDP launcher for Windows and macOS with local connections and optional Passbolt"
 
 [dependencies]
 argon2 = "0.6.0"
@@ -16,7 +16,19 @@ reqwest = { version = "0.13", features = ["blocking", "json", "cookies"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# All of these are already pulled in by eframe and reqwest.
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+libc = "0.2"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSSavePanel", "NSWindow", "NSWorkspace"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGSession"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
+security-framework = "3"
 
 [build-dependencies]
 embed-resource = "3"

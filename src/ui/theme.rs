@@ -1,5 +1,5 @@
 // Fonts (Inter, Lucide icons), the TapMyLife light/dark tokens and the small shared widgets (keycap, primary button).
-// The theme follows Windows unless Settings picks light or dark (`apply`).
+// The theme follows the system unless Settings picks light or dark (`apply`).
 use crate::config::ThemeChoice;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Theme, Ui, Vec2,
@@ -372,7 +372,14 @@ pub fn icon_button(ui: &mut Ui, cp: char, side: f32, glyph: f32) -> Response {
     resp
 }
 
+/// Whether macOS has Reduce motion on (System Settings > Accessibility > Motion).
+#[cfg(target_os = "macos")]
+fn reduced_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// Whether Windows has animations turned off (Settings > Accessibility > Visual effects). Read once.
+#[cfg(windows)]
 fn reduced_motion() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -384,7 +391,7 @@ fn reduced_motion() -> bool {
 }
 
 /// A 2 px indeterminate bar along the top of the window while work is running, as in api-console.
-/// With animations off in Windows it stands still, as a faint full-width bar.
+/// With animations off in the system it stands still, as a faint full-width bar.
 pub fn busy_bar(ui: &Ui) {
     let color = tok(ui).accent;
     let ctx = ui.ctx();

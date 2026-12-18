@@ -18,6 +18,11 @@ use crate::local::validate;
 use crate::lock::is_session_locked;
 use crate::worker::{spawn, Cmd, Event};
 
+/// How the texts name the command key, the system and the computer.
+const CMD: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+const OS: &str = if cfg!(target_os = "macos") { "macOS" } else { "Windows" };
+const PC: &str = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
+
 /// Case-insensitive substring match on name, address, username and folder path; an empty query matches everything.
 pub fn filter<'a>(conns: &'a [Connection], query: &str) -> Vec<&'a Connection> {
     let q = query.trim().to_lowercase();
@@ -524,7 +529,7 @@ impl App {
             ui.label(RichText::new(format!("Connected to {url}")).color(secondary));
             if self.confirm_disconnect {
                 ui.horizontal(|ui| {
-                    ui.label("Remove the Passbolt key and session from this PC?");
+                    ui.label(format!("Remove the Passbolt key and session from this {PC}?"));
                     if ui.button("Disconnect").clicked() {
                         self.confirm_disconnect = false;
                         self.send(Cmd::DisconnectPassbolt);
@@ -568,7 +573,7 @@ impl App {
         if !self.first_run {
             section(ui, "Appearance");
             ui.horizontal(|ui| {
-                for (choice, label) in [(ThemeChoice::System, "Follow Windows"), (ThemeChoice::Light, "Light"), (ThemeChoice::Dark, "Dark")] {
+                for (choice, label) in [(ThemeChoice::System, format!("Follow {OS}")), (ThemeChoice::Light, "Light".into()), (ThemeChoice::Dark, "Dark".into())] {
                     if ui.selectable_value(&mut self.theme, choice, label).changed() {
                         theme::apply(ui.ctx(), self.theme);
                         let _ = self.tx.send(Cmd::SetTheme(self.theme)); // no reply on success: `send` would leave the UI busy
@@ -576,7 +581,7 @@ impl App {
                 }
             });
             section(ui, "Local connections");
-            ui.label(RichText::new("Stored only on this PC, outside Passbolt. Shortcut: Ctrl+N in the list.").color(secondary));
+            ui.label(RichText::new(format!("Stored only on this {PC}, outside Passbolt. Shortcut: {CMD}N in the list.")).color(secondary));
             if ui.button("Add local connection").clicked() {
                 self.pb_passphrase.clear();
                 self.open_editor(None);
@@ -599,7 +604,23 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.label(theme::semi(title).size(14.0));
 }
 
+/// The macOS open-file dialog for the Passbolt key; `None` when cancelled. Blocks: call it off the UI thread,
+/// the dialog itself runs on the main one as AppKit wants.
+#[cfg(target_os = "macos")]
+fn pick_key_file() -> Option<String> {
+    use objc2_foundation::ns_string;
+    dispatch2::run_on_main(|mtm| {
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+        panel.setMessage(Some(ns_string!("Choose the private key exported from Passbolt (.asc)")));
+        if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+            return None;
+        }
+        Some(panel.URL()?.path()?.to_string())
+    })
+}
+
 /// The Windows open-file dialog for the Passbolt key; `None` when cancelled. Blocks: call it off the UI thread.
+#[cfg(windows)]
 fn pick_key_file() -> Option<String> {
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
@@ -622,9 +643,12 @@ fn pick_key_file() -> Option<String> {
 }
 
 impl eframe::App for App {
+    /// Runs before every `ui`, and alone while the window is hidden: a locked screen must be noticed then too.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.poll(&ctx);
         let t = tok(ui);
         let error_color = t.error;
         let in_list = self.screen == Screen::List;

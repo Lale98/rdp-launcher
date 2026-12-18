@@ -4,7 +4,7 @@ use eframe::egui::{self, pos2, Align, Align2, Button, FontFamily, FontId, Frame,
 use egui_extras::{Column, TableBuilder};
 
 use super::theme::*;
-use super::{filter, App};
+use super::{filter, App, CMD};
 use crate::connection::{Connection, Kind, Source};
 use crate::local::{in_folder, normalize_folder};
 use crate::worker::Cmd;
@@ -407,7 +407,7 @@ impl App {
                             ui.painter().text(mark.center(), Align2::CENTER_CENTER, MONITOR.to_string(), FontId::new(12.0, icons()), t.canvas);
                             ui.label(semi("rdp-launcher").size(14.0));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                toggle_left |= icon_button(ui, PANEL_LEFT, 24.0, 14.0).on_hover_text(if self.left_open { "Hide sidebar (Ctrl+B)" } else { "Keep sidebar open (Ctrl+B)" }).clicked();
+                                toggle_left |= icon_button(ui, PANEL_LEFT, 24.0, 14.0).on_hover_text(if self.left_open { format!("Hide sidebar ({CMD}B)") } else { format!("Keep sidebar open ({CMD}B)") }).clicked();
                             });
                         });
                         ui.add_space(14.0);
@@ -508,10 +508,10 @@ impl App {
                     }
                     ui.painter().text(pos2(r.rect.left() + 17.0, r.rect.center().y), Align2::CENTER_CENTER, SEARCH.to_string(), FontId::new(14.0, icons()), t.muted);
                     let mut key_ui = ui.new_child(UiBuilder::new().max_rect(r.rect.shrink2(Vec2::new(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
-                    keycap(&mut key_ui, "Ctrl F", t.secondary, t.control);
+                    keycap(&mut key_ui, if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl F" }, t.secondary, t.control);
                     // Local connections are secondary: no button here, only Ctrl+N and Settings.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        toggle_right = icon_button(ui, PANEL_RIGHT, 32.0, 16.0).on_hover_text(if self.right_open { "Hide details (Ctrl+I)" } else { "Show details (Ctrl+I)" }).clicked();
+                        toggle_right = icon_button(ui, PANEL_RIGHT, 32.0, 16.0).on_hover_text(if self.right_open { format!("Hide details ({CMD}I)") } else { format!("Show details ({CMD}I)") }).clicked();
                         go_refresh = icon_button(ui, REFRESH, 32.0, 16.0).on_hover_text("Refresh (F5)").clicked();
                         ui.add_space(4.0);
                         kind_click = kind_filter(ui, &self.visible_kinds, &kind_counts);

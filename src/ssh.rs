@@ -1,4 +1,4 @@
-//! ssh support: builds the ssh command line and opens it in Windows Terminal (`launch`), and the
+//! ssh support: builds the ssh command line and opens it in Windows Terminal or the macOS Terminal (`launch`), and the
 //! askpass side: ssh runs this exe as `SSH_ASKPASS` and we answer its prompt without showing a window.
 
 use crate::{R, vault};
@@ -8,7 +8,7 @@ pub const ASKPASS_ENV: &str = "RDP_LAUNCHER_ASKPASS";
 /// Host passed to ssh; the saved password is only offered to that host's password prompt, not to a jump host's.
 pub const ASKPASS_HOST_ENV: &str = "RDP_LAUNCHER_ASKPASS_HOST";
 
-/// DPAPI-protected password as lowercase hex, safe to pass through an environment variable.
+/// Password protected by `vault::protect` (DPAPI, or the keychain key on macOS) as lowercase hex, safe to pass through an environment variable.
 pub fn password_blob(password: &str) -> R<String> {
     Ok(vault::protect(password.as_bytes())?.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -64,7 +64,37 @@ fn answer(blob: &std::ffi::OsStr, prompt: &str, host: &str) -> R<()> {
     Ok(())
 }
 
+/// Prompts on the terminal ssh runs in and reads one line.
+#[cfg(target_os = "macos")]
+fn ask_on_console(prompt: &str, echo: bool) -> R<String> {
+    use std::os::fd::AsRawFd;
+
+    let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
+    tty.write_all(prompt.as_bytes())?;
+    let fd = tty.as_raw_fd();
+    // SAFETY: `termios` is plain data, filled in by `tcgetattr` before any use; `fd` stays open until the end.
+    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let mut mode = saved;
+    mode.c_lflag |= libc::ICANON | libc::ISIG;
+    mode.c_lflag = if echo { mode.c_lflag | libc::ECHO } else { mode.c_lflag & !libc::ECHO };
+    if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &mode) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let mut line = String::new();
+    let read = BufReader::new(&tty).read_line(&mut line);
+    unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &saved) };
+    if !echo {
+        let _ = tty.write_all(b"\n");
+    }
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
 /// Prompts on the console of the parent (ssh) and reads one line.
+#[cfg(windows)]
 fn ask_on_console(prompt: &str, echo: bool) -> R<String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -135,7 +165,51 @@ pub fn ssh_args(address: &str, username: &str, options: &[String]) -> Result<Vec
     Ok(args)
 }
 
+/// `s` as one word for `sh`.
+#[cfg(target_os = "macos")]
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Script that sets the window title and the environment and becomes ssh. It deletes itself first.
+#[cfg(target_os = "macos")]
+fn terminal_script(title: &str, env: &[(&str, String)], args: &[String]) -> String {
+    let title: String = title.chars().filter(|c| !c.is_control()).collect();
+    let mut script = format!("#!/bin/sh\nrm -f -- \"$0\"\nprintf '\\033]0;%s\\007' {}\n", sh_quote(&title));
+    for (name, value) in env {
+        script += &format!("export {name}={}\n", sh_quote(value));
+    }
+    script + "exec ssh " + &args.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ") + "\n"
+}
+
+/// Opens ssh in a new window of the macOS Terminal. Not tracked.
+/// Terminal takes no environment from us: it runs a script that only our user can read, with the password encrypted.
+#[cfg(target_os = "macos")]
+pub fn launch(title: &str, address: &str, username: &str, password: Option<&str>, options: &[String]) -> R<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let args = ssh_args(address, username, options)?;
+    let host = split_port(address).map_or("", |(h, _)| h);
+    let env = match password {
+        Some(pw) => vec![
+            ("SSH_ASKPASS", std::env::current_exe()?.into_os_string().into_string().map_err(|_| "The app's path is not valid UTF-8")?),
+            ("SSH_ASKPASS_REQUIRE", "force".to_string()),
+            (ASKPASS_ENV, password_blob(pw)?),
+            (ASKPASS_HOST_ENV, host.to_string()),
+        ],
+        None => vec![],
+    };
+    let path = crate::rdp::temp_path("command")?;
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path)?.write_all(terminal_script(title, &env, &args).as_bytes())?;
+    if !std::process::Command::new("/usr/bin/open").args(["-b", "com.apple.Terminal"]).arg(&path).output()?.status.success() {
+        let _ = std::fs::remove_file(&path);
+        return Err("Cannot open Terminal".into());
+    }
+    Ok(())
+}
+
 /// Opens ssh in a new Windows Terminal window, or a classic console if `wt.exe` is missing. Not tracked.
+#[cfg(windows)]
 pub fn launch(title: &str, address: &str, username: &str, password: Option<&str>, options: &[String]) -> R<()> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -199,6 +273,7 @@ mod tests {
         assert!(reveal("zz").is_err());
     }
 
+    #[cfg(windows)] // on macOS the test and the app have different keys, see `vault::load_keychain_key`
     #[test]
     #[ignore = "needs `cargo build` first"]
     fn askpass_prints_password_through_a_pipe() {
@@ -227,6 +302,28 @@ mod tests {
         assert_eq!(ssh_args("srv", "u", &o(&["-o", "X=a;b"])), Err("Invalid option"));
     }
 
+    /// Runs the script with a fake `ssh` that prints its environment and arguments.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_script_passes_env_and_args_verbatim() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rdp-launcher-script-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ssh, script) = (dir.join("ssh"), dir.join("it's a.command"));
+        std::fs::write(&ssh, "#!/bin/sh\nprintf '%s|' \"$PROBE\" \"$@\"\n").unwrap();
+        let args = ["-o", "X=a b", "it's $(id) `id` \"q\" \\n"].map(String::from);
+        std::fs::write(&script, terminal_script("a'b\x07\n$(id)", &[("PROBE", "p'q $HOME".into())], &args)).unwrap();
+        for f in [&ssh, &script] {
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let out = std::process::Command::new(&script).env("PATH", format!("{}:/usr/bin:/bin", dir.display())).output().unwrap();
+        let deleted = !script.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "\x1b]0;a'b$(id)\x07p'q $HOME|-o|X=a b|it's $(id) `id` \"q\" \\n|");
+        assert!(deleted);
+    }
+
+    #[cfg(windows)]
     #[test]
     #[ignore = "opens a Windows Terminal window; run once with and once without a window already open"]
     fn wt_new_window_inherits_env() {

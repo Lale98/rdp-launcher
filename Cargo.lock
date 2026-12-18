@@ -1400,6 +1400,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -4342,12 +4344,19 @@ version = "0.1.0"
 dependencies = [
  "argon2 0.6.0",
  "chacha20poly1305",
+ "dispatch2",
  "eframe",
  "egui_extras",
  "embed-resource",
+ "libc",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "pgp",
  "rand 0.8.8",
  "reqwest",
+ "security-framework",
  "serde",
  "serde_json",
  "toml",

@@ -474,9 +474,12 @@ impl Worker {
         let (conn, password) = self.credentials(id, source)?;
         let status = match conn.kind {
             Kind::Rdp => {
-                let child = launch(&conn.address, &conn.username, password.as_deref(), &rdp_options).map_err(fail)?;
-                self.track(conn.key(), child);
-                format!("Connection started: {}", conn.name)
+                if let Some(child) = launch(&conn.address, &conn.username, password.as_deref(), &rdp_options).map_err(fail)? {
+                    self.track(conn.key(), child);
+                }
+                // The macOS client cannot be given the password: it is on the clipboard, to paste when asked.
+                let copied = if cfg!(target_os = "macos") && password.is_some() { ", password copied for 30 s" } else { "" };
+                format!("Connection started: {}{copied}", conn.name)
             }
             Kind::Ssh => {
                 ssh::launch(&conn.name, &conn.address, &conn.username, password.as_deref(), &ssh_options).map_err(fail)?;

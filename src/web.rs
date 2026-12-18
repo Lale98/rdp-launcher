@@ -1,13 +1,20 @@
 use std::time::Duration;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+#[cfg(windows)]
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
+#[cfg(windows)]
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+#[cfg(windows)]
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::R;
@@ -15,7 +22,7 @@ use crate::R;
 const CLEAR_AFTER: Duration = Duration::from_secs(30);
 
 /// Accepts only http(s) URLs with a host and no whitespace or control characters, so `ShellExecuteW`
-/// can never be pointed at `file:`, `ms-settings:` or similar.
+/// (`open` on macOS) can never be pointed at `file:`, `ms-settings:` or similar.
 pub fn check_url(url: &str) -> Result<(), &'static str> {
     let rest = ["https://", "http://"]
         .iter()
@@ -35,6 +42,15 @@ pub fn check_url(url: &str) -> Result<(), &'static str> {
 }
 
 /// Opens `url` in the default browser.
+#[cfg(target_os = "macos")]
+pub fn open(url: &str) -> R<()> {
+    check_url(url)?;
+    let done = std::process::Command::new("/usr/bin/open").arg(url).output()?.status.success();
+    if done { Ok(()) } else { Err("Cannot open the browser".into()) }
+}
+
+/// Opens `url` in the default browser.
+#[cfg(windows)]
 pub fn open(url: &str) -> R<()> {
     check_url(url)?;
     // SAFETY: both strings are NUL-terminated and outlive the call; the other arguments are optional.
@@ -44,6 +60,7 @@ pub fn open(url: &str) -> R<()> {
 }
 
 /// Opens the clipboard, retrying a few times because another process may hold it.
+#[cfg(windows)]
 fn open_clipboard() -> R<()> {
     for attempt in 0..5 {
         // SAFETY: no window handle needed; every success is paired with `CloseClipboard` by the callers.
@@ -58,6 +75,7 @@ fn open_clipboard() -> R<()> {
 }
 
 /// Puts a DWORD 0 on the clipboard under the registered format `name`.
+#[cfg(windows)]
 fn set_dword_format(name: PCWSTR, value: u32) -> R<()> {
     let handle = alloc_global(&value.to_le_bytes())?;
     // SAFETY: the clipboard is open; on success the system owns `handle`, otherwise we free it.
@@ -72,6 +90,7 @@ fn set_dword_format(name: PCWSTR, value: u32) -> R<()> {
 }
 
 /// Moveable global memory holding a copy of `bytes`.
+#[cfg(windows)]
 fn alloc_global(bytes: &[u8]) -> R<HGLOBAL> {
     // SAFETY: the block is `bytes.len()` long, locked only while copying, and freed on failure.
     unsafe {
@@ -89,6 +108,7 @@ fn alloc_global(bytes: &[u8]) -> R<HGLOBAL> {
 
 /// Copies `text` to the clipboard, kept out of Win+V history and cloud sync, and clears it after
 /// 30 seconds if nothing else has been copied since.
+#[cfg(windows)]
 pub fn copy_secret(text: &str) -> R<()> {
     let utf16: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
     open_clipboard()?;
@@ -122,11 +142,53 @@ pub fn copy_secret(text: &str) -> R<()> {
     Ok(())
 }
 
+/// Copies `text` to the clipboard of this Mac only (no Universal Clipboard), marked so that clipboard managers
+/// skip it, and clears it after 30 seconds if nothing else has been copied since.
+#[cfg(target_os = "macos")]
+pub fn copy_secret(text: &str) -> R<()> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeString};
+    use objc2_foundation::{NSString, ns_string};
+
+    let board = NSPasteboard::generalPasteboard();
+    board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    // The marker of nspasteboard.org goes first: the text is never there without it.
+    let copied = board.setString_forType(ns_string!(""), ns_string!("org.nspasteboard.ConcealedType"))
+        // SAFETY: a constant string exported by AppKit.
+        && board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    if !copied {
+        board.clearContents();
+        return Err("Cannot set clipboard data".into());
+    }
+    let count = board.changeCount();
+    std::thread::spawn(move || {
+        std::thread::sleep(CLEAR_AFTER);
+        let board = NSPasteboard::generalPasteboard();
+        if board.changeCount() == count {
+            board.clearContents();
+        }
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Takes about 31 seconds and touches the real clipboard.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn copy_secret_then_clear() {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        let read = || NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
+        copy_secret("x").unwrap();
+        assert_eq!(read().as_deref(), Some("x"));
+        std::thread::sleep(Duration::from_secs(31));
+        assert_eq!(read(), None);
+    }
+
+    /// Takes about 31 seconds and touches the real clipboard.
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn copy_secret_then_clear() {

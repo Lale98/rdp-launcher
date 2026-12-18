@@ -1,6 +1,6 @@
 # RDP Launcher
 
-A small Windows app that keeps your Remote Desktop, SSH and web connections in one searchable list and starts `mstsc` (RDP), `ssh` or the browser with the saved credentials, without a password prompt. Connections can be stored locally and, optionally, read from a [Passbolt](https://www.passbolt.com/) server.
+A small Windows app that keeps your Remote Desktop, SSH and web connections in one searchable list and starts `mstsc` (RDP), `ssh` or the browser with the saved credentials, without a password prompt. It also runs on macOS, with some differences (see **macOS**). Connections can be stored locally and, optionally, read from a [Passbolt](https://www.passbolt.com/) server.
 
 ## Installation
 
@@ -19,6 +19,25 @@ npm install -g @utility/rdp-launcher
 ```
 
 Start it with `rdp-launcher` from any terminal. The exe is not code-signed, so the first time you run it Windows SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+## macOS
+
+There is no package for macOS: build the app on the Mac that will run it. You need [Rust](https://rustup.rs/) and the Xcode command line tools (`xcode-select --install`). Then run:
+
+```
+scripts/bundle-macos.sh
+```
+
+It creates `target/release/RDP Launcher.app`, which you can move to **Applications**. The app is signed ad hoc, so macOS sees every new build as a different app: the first time it asks for access to the keychain item `rdp-launcher`, choose **Always Allow**.
+
+The rest of this README describes Windows. On macOS:
+
+- **RDP** connections open in Microsoft's [Windows App](https://apps.apple.com/app/windows-app/id1295203466) or, without it, in the default app for `.rdp` files. These apps cannot read a saved password from the `.rdp` file, so it is copied to the clipboard for 30 seconds: paste it when asked. Open sessions are not tracked: there is no "session open" indicator, and connecting again opens the connection again.
+- **SSH** connections open in Terminal, and a saved password is entered automatically as on Windows. The command goes through a temporary script readable only by your user, which holds the password encrypted and deletes itself when it starts.
+- Copied passwords stay on this Mac (no Universal Clipboard) and are marked as concealed, so clipboard managers that follow [nspasteboard.org](https://nspasteboard.org/) skip them.
+- Files are in `~/Library/Application Support/rdp-launcher`. Instead of DPAPI they are encrypted (XChaCha20-Poly1305) with a random key in your login keychain. `config.toml` still says `"dpapi"`. Without that keychain item the files cannot be read.
+- Shortcuts use `⌘` instead of `Ctrl`.
+- There is no update check: pull the new version and build it again.
 
 ## Updates
 

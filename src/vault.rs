@@ -4,8 +4,11 @@ use std::path::Path;
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, Generate, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+#[cfg(windows)]
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
+#[cfg(windows)]
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
 use crate::{R, data_dir};
@@ -16,6 +19,7 @@ const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 
 /// Runs a DPAPI call (current user, no entropy) and frees the output with `LocalFree`.
+#[cfg(windows)]
 fn dpapi(data: &[u8], encrypt: bool) -> R<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
     let mut output = CRYPT_INTEGER_BLOB::default();
@@ -32,11 +36,58 @@ fn dpapi(data: &[u8], encrypt: bool) -> R<Vec<u8>> {
     }
 }
 
+#[cfg(windows)]
 pub fn protect(data: &[u8]) -> R<Vec<u8>> { dpapi(data, true) }
 
+#[cfg(windows)]
 pub fn unprotect(blob: &[u8]) -> R<Vec<u8>> { dpapi(blob, false) }
 
+/// The macOS counterpart of DPAPI: encrypts with a random key kept in the user's login keychain.
+#[cfg(target_os = "macos")]
+pub fn protect(data: &[u8]) -> R<Vec<u8>> { seal(&keychain_key(true)?, data) }
+
+#[cfg(target_os = "macos")]
+pub fn unprotect(blob: &[u8]) -> R<Vec<u8>> {
+    open(&keychain_key(false)?, blob).map_err(|_| "The data cannot be read with the key in the keychain".into())
+}
+
+/// The key used by `protect`, read from the keychain once per run. Only `create` may make a new one, and only when the
+/// keychain has none: after a refused access or any other error a new key would make the existing files unreadable.
+#[cfg(target_os = "macos")]
+fn keychain_key(create: bool) -> R<MasterKey> {
+    static KEY: std::sync::Mutex<Option<[u8; 32]>> = std::sync::Mutex::new(None);
+    let mut cached = KEY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = match *cached {
+        Some(key) => key,
+        None => load_keychain_key(create)?,
+    };
+    *cached = Some(key);
+    Ok(MasterKey { key, salt: [0; SALT_LEN] }) // the key is already random: the salt is only part of the file layout
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn load_keychain_key(create: bool) -> R<[u8; 32]> {
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    const SERVICE: &str = "rdp-launcher";
+    const ACCOUNT: &str = "data-key";
+    const NOT_FOUND: i32 = -25300; // errSecItemNotFound
+    match get_generic_password(SERVICE, ACCOUNT) {
+        Ok(key) => key.try_into().map_err(|_| "The rdp-launcher key in the keychain is not valid".into()),
+        Err(e) if e.code() == NOT_FOUND && create => {
+            let key = <[u8; 32]>::try_generate()?;
+            set_generic_password(SERVICE, ACCOUNT, &key).map_err(|e| format!("Cannot save the key in the keychain: {e}"))?;
+            Ok(key)
+        }
+        Err(e) => Err(format!("Cannot read the rdp-launcher key from the keychain: {e}").into()),
+    }
+}
+
+/// Tests stay out of the real keychain: every new test binary would make macOS ask for access.
+#[cfg(all(target_os = "macos", test))]
+fn load_keychain_key(_create: bool) -> R<[u8; 32]> { Ok(<[u8; 32]>::try_generate()?) }
+
 /// Same output as PowerShell `ConvertFrom-SecureString`: DPAPI blob of the UTF-16LE password, lowercase hex.
+#[cfg(windows)]
 pub fn rdp_password_blob(password: &str) -> R<String> {
     let utf16: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
     Ok(protect(&utf16)?.iter().map(|b| format!("{b:02x}")).collect())
@@ -124,9 +175,11 @@ mod tests {
     #[test]
     fn protect_roundtrips() { assert_eq!(unprotect(&protect(b"secret").unwrap()).unwrap(), b"secret"); }
 
+    #[cfg(windows)]
     #[test]
     fn password_blob_has_dpapi_header() { assert!(rdp_password_blob("x").unwrap().starts_with("01000000d08c9ddf")); }
 
+    #[cfg(windows)]
     #[test]
     fn password_blob_roundtrips_unicode() {
         let pw = "pàss; \"è\" 1";
@@ -134,6 +187,15 @@ mod tests {
         let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
         let utf16: Vec<u16> = unprotect(&bytes).unwrap().chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         assert_eq!(String::from_utf16(&utf16).unwrap(), pw);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn protected_data_is_encrypted_and_authenticated() {
+        let mut blob = protect(b"secret").unwrap();
+        assert!(!blob.windows(6).any(|w| w == b"secret"));
+        *blob.last_mut().unwrap() ^= 1;
+        assert_eq!(unprotect(&blob).unwrap_err().to_string(), "The data cannot be read with the key in the keychain");
     }
 
     #[test]
