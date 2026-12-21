@@ -90,11 +90,11 @@ pub fn shown(kinds: &[Kind], k: Kind) -> bool {
     kinds.is_empty() || kinds.contains(&k)
 }
 
-/// The rows to show, of the filtered kinds only. A search ignores the selected view; Recent is the 10 most recently launched.
+/// The rows to show, of the filtered kinds only. A search stays in a selected folder and ignores Recent and All; Recent is the 10 most recently launched.
 pub fn visible<'a>(conns: &'a [Connection], view: &View, query: &str, sort: Option<(SortCol, bool)>, kinds: &[Kind]) -> Vec<&'a Connection> {
     let mut rows: Vec<&Connection> = if !query.trim().is_empty() {
         let mut found = filter(conns, query);
-        found.retain(|c| shown(kinds, c.kind));
+        found.retain(|c| shown(kinds, c.kind) && !matches!(view, View::Folder(path) if !in_folder(&c.folder, path)));
         found
     } else {
         let of_kind = conns.iter().filter(|c| shown(kinds, c.kind));
@@ -371,7 +371,7 @@ impl App {
         let mut go_settings = false;
         let mut kind_click: Option<Kind> = None;
         // Per kind, the rows the current view and search would show with that kind on.
-        let kind_counts = [Kind::Rdp, Kind::Ssh, Kind::Web, Kind::Other].map(|k| (k, visible(&self.conns, &self.view, &self.search, None, &[k]).len()));
+        let kind_counts = [Kind::Rdp, Kind::Ssh, Kind::Web, Kind::Other].map(|k| (k, visible(&self.conns, self.search_view(), &self.search, None, &[k]).len()));
         let panels = (self.left_open, self.right_open);
 
         if self.folder_dialog.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
@@ -509,6 +509,17 @@ impl App {
                     ui.painter().text(pos2(r.rect.left() + 17.0, r.rect.center().y), Align2::CENTER_CENTER, SEARCH.to_string(), FontId::new(14.0, icons()), t.muted);
                     let mut key_ui = ui.new_child(UiBuilder::new().max_rect(r.rect.shrink2(Vec2::new(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
                     keycap(&mut key_ui, if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl F" }, t.secondary, t.control);
+                    // Scope chip: with a folder selected, a search stays in it until the chip is turned off.
+                    if let View::Folder(path) = &self.view {
+                        let on = self.search_scoped;
+                        let color = if on { t.primary } else { t.muted };
+                        let chip = Button::selectable(on, (icon(FOLDER, 12.0, color), RichText::new(format!("in {}", leaf_of(path))).size(12.0).color(color)));
+                        let tip = if on { format!("Searching in {path}. Click to search everywhere") } else { format!("Searching everywhere. Click to search in {path}") };
+                        if ui.add(chip).on_hover_text(tip).clicked() {
+                            self.search_scoped = !on;
+                            self.selected_key = None;
+                        }
+                    }
                     // Local connections are secondary: no button here, only Ctrl+N and Settings.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         toggle_right = icon_button(ui, PANEL_RIGHT, 32.0, 16.0).on_hover_text(if self.right_open { format!("Hide details ({CMD}I)") } else { format!("Show details ({CMD}I)") }).clicked();
@@ -529,7 +540,7 @@ impl App {
             self.set_visible_kinds(toggle_kind(&self.visible_kinds, k));
         }
 
-        let rows: Vec<Connection> = visible(&self.conns, &self.view, &self.search, self.sort, &self.visible_kinds).into_iter().cloned().collect();
+        let rows: Vec<Connection> = visible(&self.conns, self.search_view(), &self.search, self.sort, &self.visible_kinds).into_iter().cloned().collect();
         self.shown = rows.len();
         let mut sel = rows.iter().position(|c| Some(c.key()) == self.selected_key).unwrap_or(0);
         self.selected_key = rows.get(sel).map(Connection::key);
@@ -612,7 +623,7 @@ impl App {
                     let none_yet = self.conns.is_empty();
                     let searching = !self.search.trim().is_empty();
                     // `rows` is empty here, so everything the current view would show with all kinds is hidden by the chips.
-                    let hidden = visible(&self.conns, &self.view, &self.search, None, &[]).len();
+                    let hidden = visible(&self.conns, self.search_view(), &self.search, None, &[]).len();
                     let plural = if hidden == 1 { "" } else { "s" };
                     let text: String = if none_yet && self.passbolt_url.is_none() {
                         "No connections yet. Connect Passbolt to load them.".into()
@@ -903,6 +914,12 @@ impl App {
         self.selected_key = rows.get(selected).map(Connection::key);
     }
 
+    /// The view a search runs in: the selected one, or All when the scope chip is off.
+    fn search_view(&self) -> &View {
+        static ALL_VIEW: View = View::All;
+        if self.search_scoped || self.search.trim().is_empty() { &self.view } else { &ALL_VIEW }
+    }
+
     fn apply_tree_actions(&mut self, actions: Vec<TreeAction>) {
         for action in actions {
             match action {
@@ -911,6 +928,7 @@ impl App {
                     self.view_chosen = true;
                     self.selected_key = None;
                     self.search.clear();
+                    self.search_scoped = true;
                 }
                 TreeAction::New(parent) => self.folder_dialog = Some(FolderDialog { op: FolderOp::New(parent), text: String::new(), error: None, focus: true }),
                 TreeAction::Rename(path) => {
@@ -1043,8 +1061,10 @@ mod tests {
         let recent = names(visible(&all, &View::Recent, "", None, ALL));
         assert_eq!((recent.len(), recent[0].as_str(), recent[9].as_str()), (10, "c11", "c02"));
         assert_eq!(names(visible(&all, &View::Folder("A".into()), "", None, ALL)), ["c00", "c01", "c02", "never"]);
-        assert_eq!(names(visible(&all, &View::Folder("A".into()), "never", None, ALL)), ["never"].map(String::from)); // search is global
-        assert_eq!(names(visible(&all, &View::Folder("A/B".into()), "ab", None, ALL)), ["AB"]);
+        assert_eq!(names(visible(&all, &View::Folder("A".into()), "c0", None, ALL)), ["c00", "c01", "c02"]); // a search stays in the folder and its subfolders
+        assert!(visible(&all, &View::Folder("A/B".into()), "ab", None, ALL).is_empty());
+        assert_eq!(names(visible(&all, &View::All, "ab", None, ALL)), ["AB"]);
+        assert_eq!(names(visible(&all, &View::Recent, "ab", None, ALL)), ["AB"]); // Recent does not limit a search
         let desc = names(visible(&all, &View::Folder("A".into()), "", Some((SortCol::Name, false)), ALL));
         assert_eq!(desc[0], "never");
     }

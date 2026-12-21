@@ -94,6 +94,8 @@ pub struct App {
     mfa_code: String,
     // List
     search: String,
+    /// Whether a search stays in the selected folder (the scope chip).
+    search_scoped: bool,
     view: View,
     /// False until the first listing or a user pick decides the view.
     view_chosen: bool,
@@ -162,6 +164,7 @@ impl App {
             unlock_passphrase: String::new(),
             mfa_code: String::new(),
             search: String::new(),
+            search_scoped: true,
             view: View::All,
             view_chosen: false,
             sort: None,
